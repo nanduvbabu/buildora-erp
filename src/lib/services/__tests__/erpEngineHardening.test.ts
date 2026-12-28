@@ -35,12 +35,12 @@ describe('ERP Engine Hardening', () => {
   });
 
   it('resolves INR approval thresholds and escalates one level on overrun', () => {
-    expect(getRequiredApproversLocal('PO', 40000)).toEqual(['PM']);
-    expect(getRequiredApproversLocal('PO', 40000, true)).toEqual(['PM', 'Purchase Head']);
-    expect(getRequiredApproversLocal('PO', 1000000)).toEqual(['PM', 'Director']);
-    expect(getRequiredApproversLocal('PO', 1000000, true)).toEqual(['Director', 'MD']);
-    expect(getRequiredApproversLocal('PAYMENT', 75000)).toEqual(['Accounts Head', 'PM']);
-    expect(getRequiredApproversLocal('VARIATION', 3000000)).toEqual(['Director', 'Client']);
+    expect(getRequiredApproversLocal('PO', 40000)).toEqual(['PROJECT_MANAGER']);
+    expect(getRequiredApproversLocal('PO', 40000, true)).toEqual(['PROJECT_MANAGER', 'PURCHASE_HEAD']);
+    expect(getRequiredApproversLocal('PO', 1000000)).toEqual(['PROJECT_MANAGER', 'DIRECTOR']);
+    expect(getRequiredApproversLocal('PO', 1000000, true)).toEqual(['DIRECTOR', 'MD']);
+    expect(getRequiredApproversLocal('PAYMENT', 75000)).toEqual(['ACCOUNTS_HEAD', 'PROJECT_MANAGER']);
+    expect(getRequiredApproversLocal('VARIATION', 3000000)).toEqual(['DIRECTOR', 'MD']);
   });
 
   it('generates Tally Prime XML envelope and GST summary CSV', () => {

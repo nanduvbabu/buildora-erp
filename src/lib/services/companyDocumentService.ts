@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { mustChange } from '@/lib/utils/errors';
 
 export interface CompanyDocument {
   id: string;
@@ -50,7 +51,7 @@ export async function uploadCompanyFile(
   parentId: string | null = null
 ): Promise<CompanyDocument> {
   const fileExt = file.name.split('.').pop();
-  const fileName = `${Math.random().toString(36).substring(2)}-${Date.now()}.${fileExt}`;
+  const fileName = `${crypto.randomUUID()}.${fileExt}`;
   
   // Storing under root or folder ID
   const filePath = parentId ? `${parentId}/${fileName}` : `root/${fileName}`;
@@ -61,9 +62,7 @@ export async function uploadCompanyFile(
 
   if (uploadError) throw uploadError;
 
-  const { data: urlData } = supabase.storage
-    .from('company_documents')
-    .getPublicUrl(filePath);
+  // The bucket is private, so only the path is stored. Links are made when the file is opened.
 
   const { data, error } = await supabase
     .from('company_documents')
@@ -71,18 +70,17 @@ export async function uploadCompanyFile(
       name: file.name,
       parent_id: parentId,
       type: 'file',
-      file_url: urlData.publicUrl,
+      file_url: filePath,
       file_size: file.size,
       content_type: file.type
     }])
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) { await supabase.storage.from('company_documents').remove([filePath]); throw error; }
   return data;
 }
 
 export async function deleteCompanyDocument(id: string): Promise<void> {
-  const { error } = await supabase.from('company_documents').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('company_documents').delete().eq('id', id).select('id'));
 }

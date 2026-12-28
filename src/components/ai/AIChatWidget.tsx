@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { AIChatDrawer } from './AIChatDrawer';
-import styles from './AIChat.module.css';
 
 export function AIChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
@@ -10,7 +9,7 @@ export function AIChatWidget() {
   // Keyboard shortcut listener: Ctrl+K or Cmd+K or Ctrl+/
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.key === '/')) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' )) {
         e.preventDefault();
         setIsOpen(prev => !prev);
       }
@@ -19,23 +18,14 @@ export function AIChatWidget() {
       }
     };
 
+    const show = () => setIsOpen(true);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('buildora:assistant', show);
+    return () => { window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('buildora:assistant', show); };
   }, [isOpen]);
 
   return (
     <>
-      <button
-        className={styles.floatingTrigger}
-        onClick={() => setIsOpen(true)}
-        aria-label="Open AI Assistant"
-        title="Buildora Smart AI Assistant (Ctrl+K)"
-      >
-        <span className={styles.triggerIcon}>✨</span>
-        <span>Ask AI Assistant</span>
-        <span className={styles.shortcutBadge}>Ctrl+K</span>
-      </button>
-
       <AIChatDrawer isOpen={isOpen} onClose={() => setIsOpen(false)} />
     </>
   );

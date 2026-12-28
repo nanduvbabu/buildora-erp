@@ -1,265 +1,35 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useAuth } from '@/lib/context/AuthContext';
-import styles from './hierarchy.module.css';
-import { 
-  getDepartments, Department, createDepartment, deleteDepartment,
-  getJobRoles, JobRole, createJobRole, deleteJobRole,
-  getRolePermissions, RolePermission, updateRolePermission, createSystemRole
-} from '@/lib/services/hierarchyService';
-import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import { Plus } from 'lucide-react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { supabase } from '@/lib/supabase/client';
+import { friendlyError, mustChange } from '@/lib/utils/errors';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { insertRow, useRows, type Row } from '@/features/data';
+import { DataTable, Drawer, Field, Note, Tabs, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
 
-export default function HierarchyPage() {
-  const { user } = useAuth();
-  const router = useRouter();
-  
-  const [activeTab, setActiveTab] = useState<'departments' | 'roles' | 'permissions'>('departments');
-  const [departments, setDepartments] = useState<Department[]>([]);
-  const [jobRoles, setJobRoles] = useState<JobRole[]>([]);
-  const [permissions, setPermissions] = useState<RolePermission[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  // Forms
-  const [newDeptName, setNewDeptName] = useState('');
-  const [newRoleName, setNewRoleName] = useState('');
-  const [newRoleDept, setNewRoleDept] = useState('');
-  const [newSystemRoleName, setNewSystemRoleName] = useState('');
-
-  // Check super admin
-  useEffect(() => {
-    if (user && user.role !== 'SUPER_ADMIN') {
-      router.push('/');
-    }
-  }, [user, router]);
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  async function loadData() {
-    setLoading(true);
-    const [d, r, p] = await Promise.all([
-      getDepartments(),
-      getJobRoles(),
-      getRolePermissions()
-    ]);
-    setDepartments(d);
-    setJobRoles(r);
-    setPermissions(p);
-    setLoading(false);
-  }
-
-  // --- Handlers ---
-  async function handleCreateDepartment() {
-    if (!newDeptName.trim()) return;
-    await createDepartment({ name: newDeptName });
-    setNewDeptName('');
-    loadData();
-  }
-
-  async function handleDeleteDepartment(id: string) {
-    if (confirm('Are you sure? This deletes associated roles.')) {
-      await deleteDepartment(id);
-      loadData();
-    }
-  }
-
-  async function handleCreateJobRole() {
-    if (!newRoleName.trim() || !newRoleDept) return;
-    await createJobRole({ name: newRoleName, department_id: newRoleDept });
-    setNewRoleName('');
-    setNewRoleDept('');
-    loadData();
-  }
-
-  async function handleDeleteJobRole(id: string) {
-    if (confirm('Delete this role?')) {
-      await deleteJobRole(id);
-      loadData();
-    }
-  }
-
-  async function handleTogglePermission(
-    role: string, 
-    menu: string, 
-    field: 'can_read' | 'can_create' | 'can_edit' | 'can_delete' | 'can_approve',
-    currentVal: boolean
-  ) {
-    const existing = permissions.find(p => p.role_name === role && p.menu_key === menu) || {
-      role_name: role, menu_key: menu, can_read: false, can_create: false, can_edit: false, can_delete: false, can_approve: false
-    };
-    
-    const newVal = !currentVal;
-    
-    // Optimistic UI update
-    setPermissions(prev => {
-      const exists = prev.find(p => p.role_name === role && p.menu_key === menu);
-      if (exists) {
-        return prev.map(p => (p.role_name === role && p.menu_key === menu) ? { ...p, [field]: newVal } : p);
-      }
-      return [...prev, { ...existing, [field]: newVal }];
-    });
-    
-    await updateRolePermission(role, menu, { [field]: newVal });
-  }
-
-  async function handleCreateSystemRole() {
-    if (!newSystemRoleName.trim()) return;
-    const allModules = Array.from(new Set(permissions.map(p => p.menu_key)));
-    if (allModules.length === 0) {
-      allModules.push('Overview', 'Core HR', 'Operations', 'Resources', 'Finance', 'Settings');
-    }
-    await createSystemRole(newSystemRoleName.trim(), allModules);
-    setNewSystemRoleName('');
-    loadData();
-  }
-
-  if (loading) return <div style={{ padding: '24px', color: '#fff' }}>Loading hierarchy...</div>;
-
-  // Compute unique system roles & modules for permissions matrix
-  const systemRoles = Array.from(new Set(permissions.map(p => p.role_name)));
-  const modules = Array.from(new Set(permissions.map(p => p.menu_key)));
-
+export default function DepartmentsPage() {
+  const me = useMe(); const [tab, setTab] = useState<'departments' | 'job_roles'>('departments'); const deps = useRows({ table: 'departments', order: 'name', asc: true }), jobs = useRows({ table: 'job_roles', order: 'name', asc: true }), people = useRows({ table: 'employees', select: 'id, role, department, status' }); const [form, setForm] = useState<Row | null>(null); const [fault, setFault] = useState(''); const [busy, setBusy] = useState(false);
+  if (!me.admin) return <div className={s.page}><PageHeader group="Administration" title="Departments & titles" /><Note>Only administrators can change these lists.</Note></div>;
+  const isDep = tab === 'departments'; const list = isDep ? deps : jobs; const using = (r: Row) => people.rows.filter((p) => p.status === 'Active' && (isDep ? p.department : p.role) === r.name).length; const depName = (id: string) => deps.rows.find((d) => d.id === id)?.name || '–';
+  const save = async () => {
+    if (!form || busy) return; const name = String(form.name || '').trim(); const bad = !name ? 'Enter a name' : list.rows.some((r) => r.id !== form.id && r.name.toLowerCase() === name.toLowerCase()) ? 'This name is already in the list' : !isDep && !form.department_id ? 'Choose the department' : ''; setFault(bad); if (bad) return; setBusy(true); const b: Row = { name, description: String(form.description || '').trim() || null, ...(isDep ? {} : { department_id: form.department_id }) };
+    try { if (form.id) { const old = list.rows.find((r) => r.id === form.id)?.name; await mustChange(supabase.from(tab).update(b).eq('id', form.id).select('id')); if (old && old !== name) { const { error } = await supabase.from('employees').update(isDep ? { department: name } : { role: name }).eq(isDep ? 'department' : 'role', old); if (error) throw error; } } else await insertRow(tab, b); notify('Saved'); setForm(null); await Promise.all([deps.reload(), jobs.reload(), people.reload()]); } catch (e) { setFault(friendlyError(e)); } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    if (!form?.id) return; const used = using(form), titles = isDep ? jobs.rows.filter((j) => j.department_id === form.id).length : 0; if (used || titles) { setFault(used ? `${used} active ${used === 1 ? 'person has' : 'people have'} this ${isDep ? 'department' : 'job title'}. Move them first.` : `${titles} job ${titles === 1 ? 'title belongs' : 'titles belong'} to this department. Move or delete them first.`); return; }
+    if (!(await askConfirm(`Delete ${form.name}?`, { action: 'Delete', danger: true }))) return; try { await mustChange(supabase.from(tab).delete().eq('id', form.id).select('id')); notify('Deleted'); setForm(null); await list.reload(); } catch (e) { showError(e, 'It was not deleted'); }
+  };
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <h1 className={styles.title}>Hierarchy Management</h1>
-        <p className={styles.subtitle}>Super Admin controls for organizational structure and module access.</p>
-      </header>
-
-      <div className={styles.tabs}>
-        <button className={`${styles.tab} ${activeTab === 'departments' ? styles.active : ''}`} onClick={() => setActiveTab('departments')}>Departments</button>
-        <button className={`${styles.tab} ${activeTab === 'roles' ? styles.active : ''}`} onClick={() => setActiveTab('roles')}>Job Roles</button>
-        <button className={`${styles.tab} ${activeTab === 'permissions' ? styles.active : ''}`} onClick={() => setActiveTab('permissions')}>Module Access</button>
-      </div>
-
-      <div className={styles.panel}>
-        {activeTab === 'departments' && (
-          <div>
-            <div className={styles.actionRow} style={{ justifyContent: 'flex-start', gap: '12px' }}>
-              <input 
-                type="text" 
-                placeholder="New Department Name" 
-                value={newDeptName} 
-                onChange={e => setNewDeptName(e.target.value)}
-                style={{ padding: '8px', borderRadius: '6px', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' }}
-              />
-              <button className={styles.primaryBtn} onClick={handleCreateDepartment}>+ Add</button>
-            </div>
-            <table className={styles.table}>
-              <thead><tr><th>Department Name</th><th>Created</th><th>Actions</th></tr></thead>
-              <tbody>
-                {departments.map(d => (
-                  <tr key={d.id}>
-                    <td>{d.name}</td>
-                    <td>{d.description || '-'}</td>
-                    <td>
-                      <button className={styles.deleteBtn} onClick={() => handleDeleteDepartment(d.id!)}>Delete</button>
-                    </td>
-                  </tr>
-                ))}
-                {departments.length === 0 && <tr><td colSpan={3}>No departments found.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {activeTab === 'roles' && (
-          <div>
-            <div className={styles.actionRow} style={{ justifyContent: 'flex-start', gap: '12px' }}>
-              <select 
-                value={newRoleDept} 
-                onChange={e => setNewRoleDept(e.target.value)}
-                style={{ padding: '8px', borderRadius: '6px', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' }}
-              >
-                <option value="">Select Department</option>
-                {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
-              <input 
-                type="text" 
-                placeholder="Job Role Name" 
-                value={newRoleName} 
-                onChange={e => setNewRoleName(e.target.value)}
-                style={{ padding: '8px', borderRadius: '6px', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' }}
-              />
-              <button className={styles.primaryBtn} onClick={handleCreateJobRole}>+ Add</button>
-            </div>
-            <table className={styles.table}>
-              <thead><tr><th>Job Role</th><th>Department</th><th>Actions</th></tr></thead>
-              <tbody>
-                {jobRoles.map(r => {
-                  const dept = departments.find(d => d.id === r.department_id);
-                  return (
-                    <tr key={r.id}>
-                      <td>{r.name}</td>
-                      <td>{dept?.name || 'Unknown'}</td>
-                      <td>
-                        <button className={styles.deleteBtn} onClick={() => handleDeleteJobRole(r.id!)}>Delete</button>
-                      </td>
-                    </tr>
-                  )
-                })}
-                {jobRoles.length === 0 && <tr><td colSpan={3}>No roles found.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {activeTab === 'permissions' && (
-          <div>
-            <div className={styles.actionRow} style={{ justifyContent: 'flex-start', gap: '12px', marginBottom: '24px' }}>
-              <input 
-                type="text" 
-                placeholder="New System Role (e.g. Project Manager)" 
-                value={newSystemRoleName} 
-                onChange={e => setNewSystemRoleName(e.target.value)}
-                style={{ padding: '8px', borderRadius: '6px', background: 'rgba(255,255,255,0.05)', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' }}
-              />
-              <button className={styles.primaryBtn} onClick={handleCreateSystemRole}>+ Add System Role</button>
-            </div>
-            
-            <p style={{ color: 'rgba(255,255,255,0.6)', marginBottom: '16px', fontSize: '0.85rem' }}>
-              Toggle granular module permissions for each System Role. (SUPER_ADMIN changes are restricted).
-            </p>
-            {systemRoles.map(role => (
-              <div key={role} className={styles.permCard}>
-                <div className={styles.permRoleTitle}>{role}</div>
-                <div className={styles.permGrid}>
-                  <div className={`${styles.permHeader} ${styles.permHeaderLeft}`}>Module</div>
-                  <div className={styles.permHeader}>Read</div>
-                  <div className={styles.permHeader}>Create</div>
-                  <div className={styles.permHeader}>Edit</div>
-                  <div className={styles.permHeader}>Delete</div>
-                  <div className={styles.permHeader}>Approve</div>
-                  
-                  {modules.map(module => {
-                    const p = permissions.find(x => x.role_name === role && x.menu_key === module) || {} as any;
-                    const disabled = role === 'SUPER_ADMIN'; // Optional lock
-                    return (
-                      <div key={module} className={styles.permRow}>
-                        <div className={styles.permCellLeft}>{module}</div>
-                        {['can_read', 'can_create', 'can_edit', 'can_delete', 'can_approve'].map(field => (
-                          <div key={field} className={styles.permCell}>
-                            <input 
-                              type="checkbox"
-                              className={styles.permCheckbox}
-                              checked={!!p[field]}
-                              disabled={disabled}
-                              onChange={() => handleTogglePermission(role, module, field as any, !!p[field])}
-                              style={{ cursor: disabled ? 'not-allowed' : 'pointer' }}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+    <div className={s.page}>
+      <PageHeader group="Administration" title="Departments & titles" help="The lists used for employees." actions={<button type="button" className={`${s.btn} ${s.main}`} onClick={() => { setFault(''); setForm({ name: '', description: '', department_id: '' }); }}><Plus size={16} aria-hidden /> {isDep ? 'New department' : 'New job title'}</button>} />
+      {(list.error || people.error) && <Note tone="bad">{list.error || people.error}</Note>}
+      <Tabs label="Lists" value={tab} onChange={setTab} items={[['departments', 'Departments'], ['job_roles', 'Job titles']]} />
+      {list.loading ? <p className={s.muted} role="status">Loading…</p> : <DataTable label={isDep ? 'Departments' : 'Job titles'} rows={list.rows} onOpen={(r) => { setFault(''); setForm(r); }} empty="Nothing here yet." cols={[{ label: 'Name', cell: (r) => r.name }, isDep ? { label: 'Job titles', right: true, cell: (r) => jobs.rows.filter((j) => j.department_id === r.id).length } : { label: 'Department', cell: (r) => depName(r.department_id) }, { label: 'People', right: true, cell: using }, { label: 'Note', cell: (r) => r.description || '–' }]} />}
+      {form && <Drawer title={form.id ? form.name : isDep ? 'New department' : 'New job title'} onClose={() => setForm(null)} footer={<>{form.id && <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void remove()}>Delete</button>}<button type="button" className={s.btn} onClick={() => setForm(null)}>Cancel</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button></>}>
+        {fault && <Note tone="bad">{fault}</Note>}<div className={s.form}><Field label="Name" hint={form.id ? 'Employees who have it get the new name' : undefined} wide><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>{!isDep && <Field label="Department" wide><select value={form.department_id || ''} onChange={(e) => setForm({ ...form, department_id: e.target.value })}><option value="">Choose a department</option>{deps.rows.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>}<Field label="Note" wide><input value={form.description || ''} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field></div></Drawer>}
     </div>
   );
 }

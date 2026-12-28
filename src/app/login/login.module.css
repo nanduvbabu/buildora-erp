@@ -2,7 +2,14 @@
    Measurements follow the 1672×941 mockup; horizontal positions are in vw so the
    composition holds at other widths. */
 
+/* This page looks the same in the light and dark theme, so it sets the shared colours itself. */
 .page {
+  color-scheme: light;
+  --field: #ffffff;
+  --text-primary: #111827;
+  --text-muted: #6b7280;
+  --accent-primary: #f97316;
+  --accent-text: #f97316;
   --ink: #1b2333;
   --ink-soft: #6b7280;
   --orange: #f97316;
@@ -151,11 +158,29 @@
   padding: 0 18px 0 58px;
   border-radius: 12px;
   border: 1.5px solid #d7dce3;
-  background: rgba(255, 255, 255, 0.72);
+  background: #ffffff;
   color: var(--ink);
   font: inherit;
   font-size: 18px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.form .input {
+  background: #ffffff;
+  border-color: #d7dce3;
+}
+
+.form .input:focus {
+  outline: none !important;
+  border-color: var(--orange);
+}
+
+/* Browsers tint saved emails and passwords blue; keep them white. */
+.form .input:-webkit-autofill,
+.form .input:-webkit-autofill:hover,
+.form .input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #111827;
+  box-shadow: 0 0 0 60px #ffffff inset;
 }
 
 .input::placeholder {

@@ -1,237 +1,45 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { getShifts, createShift, updateShift, deleteShift, getEmployeeShifts, assignShift, updateEmployeeShift, deleteEmployeeShift, Shift, EmployeeShift } from '@/lib/services/shiftService';
-import { getEmployees, Employee } from '@/lib/services/employeeService';
-import styles from '../expenses/expenses.module.css';
+import { useState } from 'react';
+import Link from 'next/link';
+import { Plus } from 'lucide-react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { assignShift, createShift, deleteEmployeeShift, deleteShift, updateEmployeeShift, updateShift } from '@/lib/services/shiftService';
+import { friendlyError } from '@/lib/utils/errors';
+import { roleIn } from '@/lib/utils/roles';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { today } from '@/features/calc';
+import { useRows, type Row } from '@/features/data';
+import { DataTable, Drawer, Field, Note, showDate, Tabs, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
+
+const hours = (r: Row) => { const at = (v: string) => { const [h, m] = v.split(':').map(Number); return h * 60 + m; }; return Math.round(((at(r.end_time) - at(r.start_time) + 1440) % 1440) / 6) / 10; };
+type Form = { of: 'shift' | 'person'; id?: string; name: string; start_time: string; end_time: string; employee_id: string; shift_id: string; effective_from: string };
 
 export default function ShiftsPage() {
-  const [shifts, setShifts] = useState<Shift[]>([]);
-  const [assignments, setAssignments] = useState<EmployeeShift[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const [showShiftModal, setShowShiftModal] = useState(false);
-  const [showAssignModal, setShowAssignModal] = useState(false);
-  
-  const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
-  const [editingAssignId, setEditingAssignId] = useState<string | null>(null);
-  
-  const [shiftForm, setShiftForm] = useState({ name: '', start_time: '08:00', end_time: '17:00' });
-  const [assignForm, setAssignForm] = useState({ employee_id: '', shift_id: '', effective_from: '' });
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [s, a, e] = await Promise.all([getShifts(), getEmployeeShifts(), getEmployees()]);
-      setShifts(s);
-      setAssignments(a);
-      setEmployees(e);
-    } catch(e) { console.error(e); }
-    finally { setLoading(false); }
+  const me = useMe(); const may = roleIn(me.role, 'HR_MANAGER', 'PROJECT_MANAGER'); const [tab, setTab] = useState<'people' | 'shifts'>('people'); const shifts = useRows({ table: 'shifts', order: 'start_time', asc: true }), given = useRows({ table: 'employee_shifts', select: '*, shifts(*), employees(name, role)', order: 'effective_from' }), people = useRows({ table: 'employees', select: 'id, name, status', order: 'name', asc: true });
+  const [form, setForm] = useState<Form | null>(null); const [fault, setFault] = useState(''); const [busy, setBusy] = useState(false); const blank = { name: '', start_time: '08:00', end_time: '17:00', employee_id: '', shift_id: shifts.rows[0]?.id || '', effective_from: today() }; const error = shifts.error || given.error || people.error;
+  const save = async () => {
+    if (!form || busy) return; const bad = form.of === 'shift' ? (!form.name.trim() ? 'Name the shift' : !form.start_time || !form.end_time || form.start_time === form.end_time ? 'Enter a different start and end time' : '') : !form.employee_id ? 'Choose the employee' : !form.shift_id ? 'Choose the shift' : !form.effective_from ? 'Choose the first day' : given.rows.some((g) => g.id !== form.id && g.employee_id === form.employee_id && g.effective_from === form.effective_from) ? 'This person already has a shift that starts on this day' : ''; setFault(bad); if (bad) return; setBusy(true);
+    try { if (form.of === 'shift') { const b = { name: form.name.trim(), start_time: form.start_time, end_time: form.end_time }; await (form.id ? updateShift(form.id, b) : createShift(b)); await shifts.reload(); } else { const b = { employee_id: form.employee_id, shift_id: form.shift_id, effective_from: form.effective_from }; await (form.id ? updateEmployeeShift(form.id, b) : assignShift(b)); } await given.reload(); notify('Saved'); setForm(null); } catch (e) { setFault(friendlyError(e)); } finally { setBusy(false); }
   };
-
-  useEffect(() => { load(); }, []);
-
-  const handleDeleteAssignment = async (id: string) => {
-    if (!window.confirm('Are you sure you want to delete this shift assignment?')) return;
-    try {
-      await deleteEmployeeShift(id);
-      await load();
-    } catch (err) {
-      alert('Failed to delete shift assignment');
-    }
+  const remove = async () => {
+    if (!form?.id) return; const used = given.rows.filter((g) => g.shift_id === form.id).length; if (form.of === 'shift' && used) { setFault(`${used} ${used === 1 ? 'person has' : 'people have'} this shift. Move them to another shift first.`); return; }
+    if (!(await askConfirm(form.of === 'shift' ? `Delete the shift ${form.name}?` : 'Remove this person from the shift?', { action: form.of === 'shift' ? 'Delete' : 'Remove', danger: true }))) return; try { if (form.of === 'shift') { await deleteShift(form.id); await shifts.reload(); } else { await deleteEmployeeShift(form.id); await given.reload(); } notify('Removed'); setForm(null); } catch (e) { showError(e, 'It was not removed'); }
   };
-
-  const handleDeleteShift = async (id: string, name: string) => {
-    if (!window.confirm(`Are you sure you want to delete shift "${name}"?`)) return;
-    try {
-      await deleteShift(id);
-      setShowShiftModal(false);
-      await load();
-    } catch (err) {
-      alert('Failed to delete shift');
-    }
-  };
-
-  const openShiftModal = (shift?: Shift) => {
-    if (shift) {
-      setEditingShiftId(shift.id || null);
-      setShiftForm({
-        name: shift.name,
-        start_time: shift.start_time,
-        end_time: shift.end_time
-      });
-    } else {
-      setEditingShiftId(null);
-      setShiftForm({ name: '', start_time: '08:00', end_time: '17:00' });
-    }
-    setShowShiftModal(true);
-  };
-
-  const openAssignModal = (assignment?: EmployeeShift) => {
-    if (assignment) {
-      setEditingAssignId(assignment.id || null);
-      setAssignForm({
-        employee_id: assignment.employee_id,
-        shift_id: assignment.shift_id,
-        effective_from: assignment.effective_from
-      });
-    } else {
-      setEditingAssignId(null);
-      setAssignForm({ employee_id: '', shift_id: '', effective_from: '' });
-    }
-    setShowAssignModal(true);
-  };
-
-  const handleCreateShift = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      if (editingShiftId) {
-        await updateShift(editingShiftId, shiftForm);
-      } else {
-        await createShift(shiftForm);
-      }
-      setShowShiftModal(false);
-      await load();
-    } catch (err) { alert('Failed to save shift'); }
-  };
-
-  const handleAssignShift = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      if (editingAssignId) {
-        await updateEmployeeShift(editingAssignId, assignForm);
-      } else {
-        await assignShift(assignForm);
-      }
-      setShowAssignModal(false);
-      await load();
-    } catch (err) { alert('Failed to save assignment'); }
-  };
-
+  const canDelete = !!form?.id && (form.of === 'person' || roleIn(me.role, 'HR_MANAGER')); const active = new Set(given.rows.map((g) => g.employee_id)); const without = people.rows.filter((p) => p.status === 'Active' && !active.has(p.id));
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Shifts & Schedules</h1>
-          <p className={styles.subtitle}>Manage worker shifts and assign them to schedules.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button onClick={() => openShiftModal()} className={styles.cancelBtn} style={{ background: 'rgba(255,255,255,0.05)', color: 'white' }}>+ Define Shift</button>
-          <button onClick={() => openAssignModal()} className={styles.newBtn}>+ Assign Employee</button>
-        </div>
-      </header>
-
-      <div className={styles.summaryGrid} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
-        {shifts.map(s => (
-          <div key={s.id} className={styles.sumCard} style={{ cursor: 'pointer', position: 'relative' }} onClick={() => openShiftModal(s)}>
-            <div style={{ position: 'absolute', top: '10px', right: '10px', fontSize: '0.8rem', color: '#818cf8' }}>Edit</div>
-            <span className={styles.sumVal} style={{ fontSize: '1.2rem', color: '#6366f1' }}>{s.name}</span>
-            <span className={styles.sumLabel}>{s.start_time.slice(0,5)} - {s.end_time.slice(0,5)}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className={styles.tableCard}>
-        {loading ? <div className={styles.loading}>Loading schedules...</div> : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Employee</th>
-                <th>Assigned Shift</th>
-                <th>Effective From</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {assignments.map(a => {
-                const isPast = new Date(a.effective_from) <= new Date();
-                return (
-                  <tr key={a.id}>
-                    <td>
-                      <div className={styles.boldCell}>{a.employees?.name}</div>
-                      <div className={styles.subCell}>{a.employees?.role}</div>
-                    </td>
-                    <td>
-                      <span className={styles.categoryBadge}>{a.shifts?.name}</span>
-                      <div className={styles.subCell}>{a.shifts?.start_time.slice(0,5)} to {a.shifts?.end_time.slice(0,5)}</div>
-                    </td>
-                    <td>{new Date(a.effective_from).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}</td>
-                    <td>
-                      <span className={styles.statusBadge} style={{ background: isPast ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.2)', color: isPast ? '#10b981' : '#f59e0b' }}>
-                        {isPast ? 'Active' : 'Upcoming'}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                        <button className={styles.actionSelect} onClick={() => openAssignModal(a)}>Edit</button>
-                        <button className={styles.deleteBtn} onClick={() => handleDeleteAssignment(a.id!)}>Delete</button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {assignments.length === 0 && <tr><td colSpan={5} className={styles.loading}>No employees assigned to shifts.</td></tr>}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {showShiftModal && (
-        <div className={styles.overlay} onClick={() => setShowShiftModal(false)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()} style={{ maxWidth: '400px' }}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>{editingShiftId ? 'Edit Shift' : 'Define Shift'}</h2>
-              <button className={styles.closeBtn} onClick={() => setShowShiftModal(false)}>✕</button>
-            </div>
-            <form onSubmit={handleCreateShift} className={styles.modalForm}>
-              <div className={styles.fg}><label className={styles.fl}>Shift Name</label><input required value={shiftForm.name} onChange={e => setShiftForm(f => ({...f, name: e.target.value}))} className={styles.fi} placeholder="e.g. Night Shift" /></div>
-              <div className={styles.formGrid}>
-                <div className={styles.fg}><label className={styles.fl}>Start Time</label><input required type="time" value={shiftForm.start_time} onChange={e => setShiftForm(f => ({...f, start_time: e.target.value}))} className={styles.fi} /></div>
-                <div className={styles.fg}><label className={styles.fl}>End Time</label><input required type="time" value={shiftForm.end_time} onChange={e => setShiftForm(f => ({...f, end_time: e.target.value}))} className={styles.fi} /></div>
-              </div>
-              <div className={styles.modalFooter} style={{ display: 'flex', justifyContent: editingShiftId ? 'space-between' : 'flex-end', alignItems: 'center' }}>
-                {editingShiftId && (
-                  <button type="button" className={styles.deleteBtn} onClick={() => handleDeleteShift(editingShiftId, shiftForm.name)}>Delete Shift</button>
-                )}
-                <button type="submit" className={styles.submitBtn}>{editingShiftId ? 'Save Changes' : 'Save Shift'}</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {showAssignModal && (
-        <div className={styles.overlay} onClick={() => setShowAssignModal(false)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()} style={{ maxWidth: '400px' }}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>{editingAssignId ? 'Edit Assignment' : 'Assign Shift'}</h2>
-              <button className={styles.closeBtn} onClick={() => setShowAssignModal(false)}>✕</button>
-            </div>
-            <form onSubmit={handleAssignShift} className={styles.modalForm}>
-              <div className={styles.fg}><label className={styles.fl}>Employee</label>
-                <select required value={assignForm.employee_id} onChange={e => setAssignForm(f => ({...f, employee_id: e.target.value}))} className={styles.fi} disabled={!!editingAssignId}>
-                  <option value="">Select Employee...</option>
-                  {employees.map(e => <option key={e.id} value={e.id}>{e.name} - {e.role}</option>)}
-                </select>
-              </div>
-              <div className={styles.fg}><label className={styles.fl}>Shift</label>
-                <select required value={assignForm.shift_id} onChange={e => setAssignForm(f => ({...f, shift_id: e.target.value}))} className={styles.fi}>
-                  <option value="">Select Shift...</option>
-                  {shifts.map(s => <option key={s.id} value={s.id}>{s.name} ({s.start_time.slice(0,5)} - {s.end_time.slice(0,5)})</option>)}
-                </select>
-              </div>
-              <div className={styles.fg}><label className={styles.fl}>Effective From</label><input required type="date" value={assignForm.effective_from} onChange={e => setAssignForm(f => ({...f, effective_from: e.target.value}))} className={styles.fi} /></div>
-              <div className={styles.modalFooter}>
-                <button type="submit" className={styles.submitBtn}>{editingAssignId ? 'Save Changes' : 'Assign'}</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+    <div className={s.page}>
+      <PageHeader group="People" title="Shifts" help="Working hours, and who works them." actions={<><Link href="/shifts/schedules" className={s.btn}>Shift calendar</Link>{may && <button type="button" className={`${s.btn} ${s.main}`} onClick={() => { setFault(''); setForm({ of: tab === 'people' ? 'person' : 'shift', ...blank }); }}><Plus size={16} aria-hidden /> {tab === 'people' ? 'Put someone on a shift' : 'New shift'}</button>}</>} />
+      {error && <Note tone="bad">{error}</Note>}
+      <Tabs label="Shifts" value={tab} onChange={setTab} items={[['people', 'People'], ['shifts', 'Shift times']]} />
+      {tab === 'people' && !people.loading && !given.loading && without.length > 0 && <Note>{without.length} active {without.length === 1 ? 'employee has' : 'employees have'} no shift: {without.slice(0, 5).map((p) => p.name).join(', ')}{without.length > 5 ? ` and ${without.length - 5} more` : ''}.</Note>}
+      {(tab === 'people' ? given : shifts).loading ? <p className={s.muted} role="status">Loading…</p> : tab === 'people' ? <DataTable label="People on shifts" rows={given.rows} onOpen={may ? (r) => { setFault(''); setForm({ of: 'person', ...blank, id: r.id, employee_id: r.employee_id, shift_id: r.shift_id, effective_from: r.effective_from }); } : undefined} empty={shifts.rows.length ? 'Nobody is on a shift yet.' : 'Add a shift under Shift times first.'} cols={[{ label: 'Employee', cell: (r) => r.employees?.name || 'Former employee' }, { label: 'Job title', cell: (r) => r.employees?.role || '–' }, { label: 'Shift', cell: (r) => r.shifts?.name || '–' }, { label: 'Hours', cell: (r) => (r.shifts ? `${r.shifts.start_time.slice(0, 5)} to ${r.shifts.end_time.slice(0, 5)}` : '–') }, { label: 'From', cell: (r) => showDate(r.effective_from) }]} />
+        : <DataTable label="Shift times" rows={shifts.rows} onOpen={may ? (r) => { setFault(''); setForm({ of: 'shift', ...blank, id: r.id, name: r.name, start_time: r.start_time.slice(0, 5), end_time: r.end_time.slice(0, 5) }); } : undefined} empty="No shifts yet." cols={[{ label: 'Shift', cell: (r) => r.name }, { label: 'Starts', cell: (r) => r.start_time.slice(0, 5) }, { label: 'Ends', cell: (r) => r.end_time.slice(0, 5) }, { label: 'Length', right: true, cell: (r) => `${hours(r)} h` }, { label: 'People', right: true, cell: (r) => new Set(given.rows.filter((g) => g.shift_id === r.id).map((g) => g.employee_id)).size }]} />}
+      {form && <Drawer title={form.of === 'shift' ? (form.id ? form.name : 'New shift') : form.id ? 'Change shift' : 'Put someone on a shift'} onClose={() => setForm(null)} footer={<>{canDelete && <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void remove()}>{form.of === 'shift' ? 'Delete' : 'Remove'}</button>}<button type="button" className={s.btn} onClick={() => setForm(null)}>Cancel</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button></>}>
+        {fault && <Note tone="bad">{fault}</Note>}
+        <div className={s.form}>{form.of === 'shift' ? <><Field label="Name" wide><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field><Field label="Starts"><input type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} /></Field><Field label="Ends" hint={form.end_time < form.start_time ? 'Ends the next day' : undefined}><input type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} /></Field></>
+          : <><Field label="Employee" wide><select value={form.employee_id} disabled={!!form.id} onChange={(e) => setForm({ ...form, employee_id: e.target.value })}><option value="">Choose an employee</option>{people.rows.filter((p) => p.status === 'Active' || p.id === form.employee_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field><Field label="Shift"><select value={form.shift_id} onChange={(e) => setForm({ ...form, shift_id: e.target.value })}><option value="">Choose a shift</option>{shifts.rows.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field><Field label="First day" hint="Lasts until they get another shift"><input type="date" value={form.effective_from} onChange={(e) => setForm({ ...form, effective_from: e.target.value })} /></Field></>}</div></Drawer>}
     </div>
   );
 }
-

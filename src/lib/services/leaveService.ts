@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
-import { getApprovalWorkflows } from './approvalService';
+import { mustChange } from '@/lib/utils/errors';
 
 export interface LeaveRequest {
   id?: string;
@@ -43,28 +43,13 @@ export async function createLeaveRequest(leaveData: Partial<LeaveRequest>): Prom
   return data;
 }
 
-export async function updateLeaveStatus(id: string, status: 'Approved' | 'Rejected', currentStep: number = 1): Promise<void> {
-  // If rejected, it's final. If Approved, check if it's the final step.
-  let newStatus: string = status;
-  let nextStep = currentStep;
-
-  if (status === 'Approved') {
-    const workflows = await getApprovalWorkflows('LEAVE');
-    if (workflows.length > 0 && currentStep < workflows.length) {
-      newStatus = 'Pending';
-      nextStep = currentStep + 1;
-    }
-  }
-
-  const { error } = await supabase
-    .from('leave_requests')
-    .update({ status: newStatus, current_approval_step: nextStep })
-    .eq('id', id);
-
-  if (error) {
-    console.error('Error updating leave status:', error);
-    throw error;
-  }
+/** Approves or rejects the current step. The database checks whose turn it is, records who signed, moves to the next step and updates the balance. */
+export async function updateLeaveStatus(id: string, status: 'Approved' | 'Rejected', _currentStep?: number): Promise<{ status: string; current_approval_step?: number }> {
+  void _currentStep;
+  const { data, error } = await supabase.from('leave_requests').update({ status }).eq('id', id).select('id, status, current_approval_step');
+  if (error) throw error;
+  if (!data?.length) throw new Error('Nothing was changed. Your role does not allow this, or the request is gone.');
+  return data[0];
 }
 
 export async function getEmployees() {
@@ -82,9 +67,5 @@ export async function getEmployees() {
 }
 
 export async function deleteLeaveRequest(id: string): Promise<void> {
-  const { error } = await supabase.from('leave_requests').delete().eq('id', id);
-  if (error) {
-    console.error('Error deleting leave request:', error);
-    throw error;
-  }
+  await mustChange(supabase.from('leave_requests').delete().eq('id', id).select('id'));
 }

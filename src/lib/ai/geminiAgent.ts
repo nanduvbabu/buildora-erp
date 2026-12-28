@@ -1,10 +1,8 @@
 import { GoogleGenerativeAI, FunctionDeclaration, SchemaType, Tool } from '@google/generative-ai';
-import { getEmployees } from '../services/employeeService';
-import { getAllTasks, createTask, updateTaskStatus, TASK_STATUSES, TASK_PRIORITIES } from '../services/taskService';
-import { updateLeaveStatus } from '../services/leaveService';
+import { salaryOf } from '../services/employeeService';
+import { TASK_STATUSES, TASK_PRIORITIES } from '../services/taskService';
 import { ChatMessage, ProcessQueryContext } from './aiEngine';
-import { getPendingApprovals, getTasksSummary, summarizeParticularEntity } from './liveDataServices';
-import { composeSmartEmail } from './emailComposer';
+import { getPendingApprovals, getScopedClient } from './liveDataServices';
 import { SYSTEM_ROUTES } from './knowledgeBase';
 
 const tools: Tool[] = [
@@ -97,7 +95,7 @@ export async function runGeminiAgent(ctx: ProcessQueryContext): Promise<ChatMess
       history: [
         {
           role: 'user',
-          parts: [{ text: `You are the SanDune ERP Assistant. The current user is ${ctx.userName} (Role: ${ctx.userRole}). You can retrieve data and perform actions.
+          parts: [{ text: `You are the Buildora assistant. The current user is ${ctx.userName} (Role: ${ctx.userRole}). You can retrieve data and perform actions.
 Always format lists (like employees or tasks) as clean Markdown tables.
 
 TOOL USAGE RULES - follow these strictly:
@@ -140,10 +138,12 @@ If the user provides multiple details in one message (e.g. "create a High priori
         sender: 'assistant',
         text: `Sure! Let me help you create a task. I'll ask you a few quick questions.\n\n**Step 1 of 4 — What should be the task title?**`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        suggestedPrompts: ['Fix the scaffolding', 'Inspect site equipment', 'Review safety report'],
+        suggestedPrompts: [],
       };
     }
 
+    // Every read and write runs as the signed-in person, so the database rules apply.
+    const db = getScopedClient(ctx.authHeader);
     let result = await chat.sendMessage(ctx.query);
     let functionCall = result.response.functionCalls() && result.response.functionCalls()![0];
 
@@ -153,26 +153,14 @@ If the user provides multiple details in one message (e.g. "create a High priori
       const { name, args } = functionCall;
 
       if (name === 'get_employees') {
-        const employees = await getEmployees();
-        // RBAC: Hide salary if not admin/HR
-        const safeEmployees = employees.map(e => ({
-          name: e.name,
-          role: e.role,
-          department: e.department,
-          status: e.status,
-          ...(ctx.userRole === 'SUPER_ADMIN' || ctx.userRole === 'HR_MANAGER' ? { salary: e.salary } : {})
-        }));
-        functionResponse = safeEmployees;
+        const { data } = await db.from('employees').select('name, role, department, status, employee_pay(salary)').order('name').limit(200);
+        // Salaries come back only when the database lets this person see them.
+        functionResponse = { employees: (data || []).map(({ employee_pay, ...e }) => { const s = salaryOf({ employee_pay }); return s ? { ...e, salary: s } : e; }) };
       } 
       else if (name === 'get_tasks') {
-        const tasks = await getAllTasks();
-        functionResponse = tasks.map(t => ({
-          title: t.title,
-          status: t.status,
-          priority: t.priority,
-          assigned_to: t.employees?.name || 'Unassigned',
-          project: t.projects?.name || 'Unknown'
-        }));
+        const { data } = await db.from('tasks').select('title, status, priority, projects(name), employees(name)').order('created_at', { ascending: false }).limit(200);
+        const nameOf = (x: unknown) => ((Array.isArray(x) ? x[0] : x) as { name?: string } | null)?.name;
+        functionResponse = { tasks: (data || []).map((t) => ({ title: t.title, status: t.status, priority: t.priority, assigned_to: nameOf(t.employees) || 'Unassigned', project: nameOf(t.projects) || 'None' })) };
       }
       else if (name === 'create_task') {
         const { title, description, priority, project_id, assigned_to, confirmed } = args as any;
@@ -190,9 +178,10 @@ If the user provides multiple details in one message (e.g. "create a High priori
                 description,
                 priority: priority || 'Medium',
                 status: 'To Do',
-                project_id: project_id || '00000000-0000-0000-0000-000000000000',
+                project_id: /^[0-9a-f-]{36}$/i.test(project_id || '') ? project_id : null,
               };
-              const created = await createTask(taskData);
+              const { data: created, error } = await db.from('tasks').insert([taskData]).select('id, title, status').single();
+              if (error) throw error;
               functionResponse = { status: 'success', task: created };
             } catch (e: any) {
               functionResponse = { error: e.message };
@@ -205,12 +194,13 @@ If the user provides multiple details in one message (e.g. "create a High priori
         if (!confirmed) {
           functionResponse = { status: 'pending_confirmation', message: `Ask the user if they are sure they want to ${status} this leave request.` };
         } else {
-          if (ctx.userRole === 'VIEWER' || ctx.userRole === 'ENGINEER') {
+          if (!['SUPER_ADMIN', 'ADMIN', 'HR_MANAGER', 'PROJECT_MANAGER', 'DIRECTOR', 'MD'].includes(ctx.userRole || '')) {
             functionResponse = { error: 'Permission Denied. Only Admins and HR can approve leave requests.' };
           } else {
             try {
-              await updateLeaveStatus(request_id, status);
-              functionResponse = { status: 'success', message: `Leave request ${status} successfully.` };
+              const { data: done, error } = await db.from('leave_requests').update({ status }).eq('id', request_id).select('status');
+              if (error) throw error;
+              functionResponse = done?.length ? { status: 'success', message: `The request is now ${done[0].status}.` } : { error: 'This request was not found or your role cannot approve it.' };
             } catch (e: any) {
               functionResponse = { error: e.message };
             }
@@ -218,7 +208,7 @@ If the user provides multiple details in one message (e.g. "create a High priori
         }
       }
       else if (name === 'get_pending_approvals') {
-        functionResponse = await getPendingApprovals();
+        functionResponse = await getPendingApprovals(ctx.authHeader);
       }
       else if (name === 'navigate_to_page') {
         const pageName = (args as any).page_name.toLowerCase();
@@ -251,7 +241,7 @@ If the user provides multiple details in one message (e.g. "create a High priori
           type: 'navigation',
           title: route.name,
           route: route.href,
-          routeLabel: `🚀 Open ${route.name}`,
+          routeLabel: `Open ${route.name}`,
         };
       }
     }

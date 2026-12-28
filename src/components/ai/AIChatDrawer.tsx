@@ -1,9 +1,12 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { Icon } from '@/components/ui/Icon';
+import { notify } from '@/lib/ui/dialogs';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/context/AuthContext';
+import { supabase } from '@/lib/supabase/client';
 import { ChatMessage } from '@/lib/ai/aiEngine';
 import styles from './AIChat.module.css';
 import ReactMarkdown from 'react-markdown';
@@ -35,15 +38,9 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
         {
           id: 'init_welcome',
           sender: 'assistant',
-          text: `👋 Hi **${displayName}**! I'm your SanDune ERP Assistant.\n\nI can help you navigate modules, check pending approvals, query tasks, summarize projects/staff, or draft formal emails.\n\nWhat would you like to do?`,
+          text: `Hello **${displayName}**. Ask me where something is, how to do something, or what waits for approval.`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          suggestedPrompts: [
-            '🔔 Check Pending Approvals',
-            '📋 Show My Tasks',
-            '🏗️ Active Projects',
-            '⏰ Daily Attendance',
-            '✉️ Draft an Email',
-          ],
+          suggestedPrompts: ['What waits for approval?', 'Show my tasks', 'How to ask for leave', 'Draft an email'],
         },
       ]);
     }
@@ -77,16 +74,14 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
     setLoading(true);
 
     try {
+      const { data: auth } = await supabase.auth.getSession();
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.session?.access_token || ''}` },
         body: JSON.stringify({
           message: query,
           history: messages,
           currentRoute: pathname,
-          userRole: user?.role,
-          userName: user?.employees?.name || user?.email?.split('@')[0],
-          userEmail: user?.email,
           useGemini,
         }),
       });
@@ -103,7 +98,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
         {
           id: 'err_' + Date.now(),
           sender: 'assistant',
-          text: `⚠️ Sorry, I encountered an issue: ${err.message || 'Please try again.'}`,
+          text: `Sorry, I encountered an issue: ${err.message || 'Please try again.'}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -133,46 +128,38 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
 
   // Active suggested chips based on latest assistant message or defaults
   const latestAssistant = [...messages].reverse().find(m => m.sender === 'assistant');
-  const activeChips = latestAssistant?.suggestedPrompts || [
-    '🔔 Pending Approvals',
-    '📋 Show Tasks',
-    '⏰ Attendance',
-    '🏗️ Projects',
-    '✉️ Compose Email',
-  ];
+  const activeChips = latestAssistant?.suggestedPrompts || ['What waits for approval?', 'Show my tasks', 'How to ask for leave', 'Draft an email'];
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
-      <div className={styles.drawer} onClick={e => e.stopPropagation()}>
+    <div className={styles.overlay} onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+      <div className={styles.drawer} role="dialog" aria-modal="true" aria-label="Buildora assistant" onClick={e => e.stopPropagation()}>
         {/* Header */}
         <div className={styles.header}>
           <div className={styles.headerTitleGroup}>
-            <div className={styles.aiAvatar}>✨</div>
+            <div className={styles.aiAvatar}><Icon n="ai" /></div>
             <div className={styles.headerInfo}>
               <h3>
-                SanDune AI Assistant <span className={styles.statusDot} />
+                Buildora assistant
               </h3>
-              <div className={styles.currentContextBadge}>
-                📍 Context: {pathname === '/' ? 'Dashboard' : pathname}
-              </div>
+              
             </div>
           </div>
 
           <div className={styles.headerActions}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', color: '#cbd5e1' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', color: 'var(--text-primary)' }}>
               <input 
                 type="checkbox" 
                 checked={useGemini} 
                 onChange={(e) => setUseGemini(e.target.checked)} 
-                title="Enable Gemini AI Agent"
+                title="Send questions to Google Gemini for longer answers"
               />
               Use Gemini
             </label>
             <button className={styles.headerBtn} onClick={clearChat} title="Clear conversation">
-              🧹 Clear
+              <Icon n="trash" /> Clear
             </button>
-            <button className={styles.closeBtn} onClick={onClose} aria-label="Close Assistant">
-              ✖
+            <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close assistant">
+              <Icon n="close" />
             </button>
           </div>
         </div>
@@ -199,7 +186,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                 msg.sender === 'user' ? styles.userRow : styles.assistantRow
               }`}
             >
-              {msg.sender === 'assistant' && <div className={`${styles.msgAvatar} ${styles.assistantAvatar}`}>✨</div>}
+              {msg.sender === 'assistant' && <div className={`${styles.msgAvatar} ${styles.assistantAvatar}`}><Icon n="ai" /></div>}
 
               <div
                 className={`${styles.bubble} ${
@@ -226,7 +213,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                           <div key={lr.id} className={styles.cardListItem}>
                             <div>
                               <strong>{lr.employeeName}</strong>: {lr.leaveType} ({lr.days} days)
-                              <div style={{ color: '#94a3b8', fontSize: '11px' }}>{lr.reason}</div>
+                              <div style={{ color: 'var(--text-secondary)', fontSize: '11px' }}>{lr.reason}</div>
                             </div>
                             <span className={`${styles.itemBadge} ${styles.badgePending}`}>Pending</span>
                           </div>
@@ -236,7 +223,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                           <div key={ex.id} className={styles.cardListItem}>
                             <div>
                               <strong>{ex.employeeName}</strong>: ₹{ex.amount.toLocaleString('en-IN')} ({ex.category})
-                              <div style={{ color: '#94a3b8', fontSize: '11px' }}>{ex.description}</div>
+                              <div style={{ color: 'var(--text-secondary)', fontSize: '11px' }}>{ex.description}</div>
                             </div>
                             <span className={`${styles.itemBadge} ${styles.badgePending}`}>Pending</span>
                           </div>
@@ -251,7 +238,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                           <div key={t.id} className={styles.cardListItem}>
                             <div>
                               <strong>{t.title}</strong>
-                              <div style={{ color: '#94a3b8', fontSize: '11px' }}>
+                              <div style={{ color: 'var(--text-secondary)', fontSize: '11px' }}>
                                 Due: {t.dueDate} • Assigned: {t.assignedTo}
                               </div>
                             </div>
@@ -273,7 +260,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                     {msg.actionCard.type === 'summary' && msg.actionCard.summaryData && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {msg.actionCard.summaryData.subtitle && (
-                          <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                             {msg.actionCard.summaryData.subtitle}
                           </div>
                         )}
@@ -291,7 +278,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                     {/* 4. Email Composer Card */}
                     {msg.actionCard.type === 'email' && msg.actionCard.emailData && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                        <div style={{ fontSize: '12px', color: '#93c5fd' }}>
+                        <div style={{ fontSize: '12px', color: 'var(--status-info)' }}>
                           <strong>Subject:</strong> {msg.actionCard.emailData.subject}
                         </div>
                         <div className={styles.emailPreviewBox}>
@@ -307,7 +294,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                               )
                             }
                           >
-                            {copiedEmailId === msg.id ? '✅ Copied!' : '📋 Copy Email'}
+                            {copiedEmailId === msg.id ? 'Copied!' : 'Copy Email'}
                           </button>
                           <a
                             href={msg.actionCard.emailData.mailtoUrl}
@@ -315,7 +302,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                             target="_blank"
                             rel="noopener noreferrer"
                           >
-                            ✉️ Open in Mail Client
+                            <Icon n="mail" /> Open in Mail Client
                           </a>
                         </div>
                       </div>
@@ -337,13 +324,13 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
                 <div className={styles.msgTime}>{msg.timestamp}</div>
               </div>
 
-              {msg.sender === 'user' && <div className={`${styles.msgAvatar} ${styles.userAvatar}`}>👤</div>}
+              {msg.sender === 'user' && <div className={`${styles.msgAvatar} ${styles.userAvatar}`}><Icon n="user" /></div>}
             </div>
           ))}
 
           {loading && (
             <div className={`${styles.messageRow} ${styles.assistantRow}`}>
-              <div className={`${styles.msgAvatar} ${styles.assistantAvatar}`}>✨</div>
+              <div className={`${styles.msgAvatar} ${styles.assistantAvatar}`}><Icon n="ai" /></div>
               <div className={`${styles.bubble} ${styles.assistantBubble}`}>
                 <div className={styles.typingIndicator}>
                   <div className={styles.typingDot} />
@@ -363,7 +350,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
             onClick={() => {
               const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
               if (!SpeechRecognition) {
-                alert("Voice recognition is not supported in this browser.");
+                notify("Voice recognition is not supported in this browser.", 'bad');
                 return;
               }
               const recognition = new SpeechRecognition();
@@ -383,11 +370,11 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
               recognition.start();
             }}
             className={`${styles.sendSubmitBtn} ${styles.micBtn}`}
-            style={{ background: 'rgba(255, 255, 255, 0.1)' }}
+            style={{ background: 'var(--bg-hover)' }}
             aria-label="Use voice input"
             title="Click to speak"
           >
-            🎤
+            <Icon n="mic" />
           </button>
           
           <textarea
@@ -405,7 +392,7 @@ export function AIChatDrawer({ isOpen, onClose }: AIChatDrawerProps) {
             className={styles.sendSubmitBtn}
             aria-label="Send message"
           >
-            ➤
+            <Icon n="send" />
           </button>
         </div>
       </div>

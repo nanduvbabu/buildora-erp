@@ -1,62 +1,20 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import UserManagementPage from './page';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import UsersPage from './page';
+import { fakeAdminUsers } from '@/__tests__/adminUsersServer';
+import { getTestDbRows, seedTestDb } from '@/lib/supabase/testDb';
 
-// Mock next/navigation
-vi.mock('next/navigation', () => ({
-  usePathname: () => '/settings/users',
-  useSearchParams: () => new URLSearchParams(''),
-  useRouter: () => ({ back: vi.fn(), push: vi.fn() })
-}));
+vi.mock('next/navigation', () => ({ usePathname: () => '/settings/users', useSearchParams: () => new URLSearchParams(''), useRouter: () => ({ back: vi.fn(), push: vi.fn() }) }));
+beforeEach(() => fakeAdminUsers());
 
-describe('User Management Page (/settings/users)', () => {
-  beforeEach(() => {
-    localStorage.setItem(
-      'sandune_auth_user',
-      JSON.stringify({
-        id: 'user-admin',
-        email: 'admin@sandune.com',
-        role: 'SUPER_ADMIN',
-        status: 'Active',
-        employees: { name: 'Super Admin', role: 'System Administrator' }
-      })
-    );
-  });
-
-  it('renders without crashing and displays header', async () => {
-    const { container } = render(<UserManagementPage />);
-    expect(container).toBeTruthy();
-    expect(screen.getByText('User Management')).toBeInTheDocument();
-    expect(screen.getByText('+ Add User')).toBeInTheDocument();
-  });
-
-  it('loads and renders users table with actual user and linked employee details in DOM', async () => {
-    render(<UserManagementPage />);
-
-    // Table header should be rendered
-    await waitFor(() => {
-      expect(screen.getByText('Employee')).toBeInTheDocument();
-      expect(screen.getByText('Email / Login')).toBeInTheDocument();
-      expect(screen.getByText('Role')).toBeInTheDocument();
-    });
-
-    // Actual user records must populate the table rows
-    await waitFor(() => {
-      expect(
-        screen.queryByText('sarah.smith@sandune.com') ||
-        screen.queryByText('john.doe@sandune.com') ||
-        screen.queryByText('admin@sandune.com')
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByText('Sarah Smith') ||
-        screen.queryByText('John Doe') ||
-        screen.queryByText('Kebin B Jacob')
-      ).toBeInTheDocument();
-    });
-
-    // Confirm no error UI boxes exist
-    expect(screen.queryByText(/Error Loading Data/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Access Denied/i)).not.toBeInTheDocument();
+describe('Users', () => {
+  it('lists the logins in the database', async () => { render(<UsersPage />); expect(await screen.findByText('john.doe@sandune.com')).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Sarah Smith' })).toBeInTheDocument(); });
+  it('shows an empty list as empty', async () => { seedTestDb('app_users', []); render(<UsersPage />); expect(await screen.findByText('No users yet.')).toBeInTheDocument(); expect(screen.queryByText(/Kebin/)).not.toBeInTheDocument(); });
+  it('refuses a short password, then creates the login', async () => {
+    render(<UsersPage />); fireEvent.click(screen.getByRole('button', { name: /New user/ })); await screen.findByRole('option', { name: 'Emily Chen' });
+    fireEvent.change(screen.getByLabelText('Employee'), { target: { value: getTestDbRows('employees').find((e) => e.name === 'Emily Chen')!.id } }); fireEvent.change(screen.getByLabelText('First password'), { target: { value: 'short' } }); fireEvent.click(screen.getByRole('button', { name: 'Create login' }));
+    expect(await screen.findByText('The password needs at least 8 characters')).toBeInTheDocument(); fireEvent.change(screen.getByLabelText('First password'), { target: { value: 'long-enough' } }); fireEvent.click(screen.getByRole('button', { name: 'Create login' }));
+    await waitFor(() => expect(getTestDbRows('app_users').some((u) => u.email === 'emily.chen@sandune.com' && u.role === 'VIEWER')).toBe(true));
   });
 });

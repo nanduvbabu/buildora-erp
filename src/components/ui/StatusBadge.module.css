@@ -4,10 +4,10 @@
   gap: 6px;
   padding: 3px 10px;
   border-radius: var(--border-radius-full);
-  font-size: 0.72rem;
+  font-size: .78rem;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: capitalize;
+  
+  
   border: 1px solid transparent;
   white-space: nowrap;
 }
@@ -45,6 +45,8 @@
 
 .neutral {
   color: var(--text-secondary);
-  background: rgba(148, 163, 184, 0.1);
+  background: var(--bg-hover);
   border-color: var(--border-light);
 }
+
+.badge::first-letter { text-transform: uppercase; }

@@ -1,0 +1,2 @@
+.sample { display: grid; grid-template-columns: 26% 1fr 1fr; gap: 6px; height: 68px; padding: 8px; border-radius: 9px; border: 1px solid var(--border-light); background: #e6eefb; } .sample i, .sample b { border-radius: 5px; background: #fff; } .sample i { background: linear-gradient(#2468d8 0 22%, #fff 22%); }
+.sample[data-look='dark'] { background: #0c1424; } .sample[data-look='dark'] b { background: #1b2943; } .sample[data-look='dark'] i { background: linear-gradient(#2f6fe0 0 22%, #1b2943 22%); }

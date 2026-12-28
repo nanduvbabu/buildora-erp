@@ -4,7 +4,7 @@ import styles from './StatusBadge.module.css';
 type Variant = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 
 const STATUS_MAP: Record<string, Variant> = {
-  approved: 'success',
+  approved: 'info',
   posted: 'success',
   active: 'success',
   paid: 'success',
@@ -14,7 +14,26 @@ const STATUS_MAP: Record<string, Variant> = {
   resolved: 'success',
   verified: 'success',
   completed: 'success',
-  submitted: 'info',
+  submitted: 'warning',
+  'pending approval': 'warning',
+  ordered: 'info',
+  received: 'success',
+  'partially received': 'warning',
+  'in use': 'info',
+  available: 'success',
+  healthy: 'success',
+  'low stock': 'warning',
+  'out of stock': 'danger',
+  inactive: 'neutral',
+  suspended: 'danger',
+  todo: 'neutral',
+  'in review': 'info',
+  low: 'neutral',
+  urgent: 'danger',
+  generated: 'success',
+  'under maintenance': 'warning',
+  maintenance: 'warning',
+  investigating: 'warning',
   in_progress: 'info',
   'in progress': 'info',
   planning: 'info',
@@ -41,7 +60,7 @@ const STATUS_MAP: Record<string, Variant> = {
 export function StatusBadge({ status, variant }: { status: string; variant?: Variant }) {
   const key = (status || '').toLowerCase().trim();
   const resolvedVariant = variant ?? STATUS_MAP[key] ?? 'neutral';
-  const label = (status || '—').replace(/_/g, ' ');
+  const words = (status || '–').replace(/_/g, ' '); const label = words.charAt(0).toUpperCase() + words.slice(1);
 
   return (
     <span className={`${styles.badge} ${styles[resolvedVariant]}`}>

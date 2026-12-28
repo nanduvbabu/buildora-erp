@@ -10,18 +10,28 @@ export type AttendanceStatus =
   | 'Work From Home'
   | 'On Duty';
 
-export const STATUS_CONFIG: Record<AttendanceStatus, { label: string; color: string; bg: string; dot: string }> = {
-  Present:         { label: 'Present',         color: '#10b981', bg: 'rgba(16,185,129,0.12)',  dot: '🟢' },
-  Absent:          { label: 'Absent',           color: '#ef4444', bg: 'rgba(239,68,68,0.12)',   dot: '🔴' },
-  'Half Day':      { label: 'Half Day',         color: '#f59e0b', bg: 'rgba(245,158,11,0.12)',  dot: '🟡' },
-  Leave:           { label: 'Leave',            color: '#6366f1', bg: 'rgba(99,102,241,0.12)',  dot: '🟣' },
-  'Week Off':      { label: 'Week Off',         color: '#64748b', bg: 'rgba(100,116,139,0.12)', dot: '⚫' },
-  Holiday:         { label: 'Holiday',          color: '#06b6d4', bg: 'rgba(6,182,212,0.12)',   dot: '🔵' },
-  'Work From Home':{ label: 'Work From Home',   color: '#8b5cf6', bg: 'rgba(139,92,246,0.12)',  dot: '🟤' },
-  'On Duty':       { label: 'On Duty / Site Visit', color: '#f97316', bg: 'rgba(249,115,22,0.12)', dot: '🟠' },
+export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+export const STATUS_CONFIG: Record<AttendanceStatus, { label: string; tone: StatusTone; short: string }> = {
+  Present: { label: 'Present', tone: 'success', short: 'P' },
+  Absent: { label: 'Absent', tone: 'danger', short: 'A' },
+  'Half Day': { label: 'Half day', tone: 'warning', short: '½' },
+  Leave: { label: 'On leave', tone: 'info', short: 'L' },
+  'Week Off': { label: 'Weekly off', tone: 'neutral', short: 'W' },
+  Holiday: { label: 'Holiday', tone: 'neutral', short: 'H' },
+  'Work From Home': { label: 'Work from home', tone: 'success', short: 'WH' },
+  'On Duty': { label: 'On duty', tone: 'success', short: 'D' },
 };
 
 export const ALL_STATUSES = Object.keys(STATUS_CONFIG) as AttendanceStatus[];
+/** Share of a day worked for each mark. Days off count for nothing either way. */
+export const WORKED: Partial<Record<AttendanceStatus, number>> = { Present: 1, 'Work From Home': 1, 'On Duty': 1, 'Half Day': 0.5, Absent: 0, Leave: 0 };
+/** Hours between two times. A shift that ends after midnight is counted into the next day. */
+export function hoursWorked(r?: Pick<AttendanceRecord, 'status' | 'check_in' | 'check_out'>, fullDay = 8): number {
+  if (!r?.status) return 0;
+  const at = (v?: string) => { const m = /^(\d{1,2}):(\d{2})/.exec(v || ''); return m ? +m[1] * 60 + +m[2] : null; }; const a = at(r.check_in), b = at(r.check_out);
+  if (a !== null && b !== null && a !== b) return Math.round(((b - a + 1440) % 1440) / 6) / 10;
+  return (WORKED[r.status] || 0) * fullDay;
+}
 
 export interface AttendanceRecord {
   id?: string;
@@ -55,7 +65,7 @@ export interface AuditLogEntry {
 export async function getDailyAttendance(date: string): Promise<AttendanceRecord[]> {
   const { data: employees, error: empError } = await supabase
     .from('employees')
-    .select('id, name, role, department, project')
+    .select('id, name, role, department, project, status')
     .order('name');
 
   if (empError) throw empError;
@@ -69,7 +79,7 @@ export async function getDailyAttendance(date: string): Promise<AttendanceRecord
 
   const attendanceMap = new Map((attendance || []).map(a => [a.employee_id, a]));
 
-  return (employees || []).map(emp => {
+  return (employees || []).filter(emp => !emp.status || emp.status === 'Active' || attendanceMap.has(emp.id)).map(emp => {
     const record = attendanceMap.get(emp.id);
     return {
       id: record?.id,
@@ -94,7 +104,8 @@ export async function markAttendance(
   reason: string,
   remarks: string,
   existingRecord?: AttendanceRecord,
-  markedBy: string = 'System'
+  markedBy: string = 'System',
+  times?: { check_in: string | null; check_out: string | null }
 ): Promise<void> {
   let attendanceId: string;
   const previousStatus = existingRecord?.status ?? null;
@@ -103,7 +114,7 @@ export async function markAttendance(
     // Update existing
     const { data, error } = await supabase
       .from('attendance')
-      .update({ status, notes: reason, remarks, marked_by: markedBy })
+      .update({ status, notes: reason, remarks, marked_by: markedBy, ...times })
       .eq('id', existingRecord.id)
       .select('id')
       .single();
@@ -113,7 +124,7 @@ export async function markAttendance(
     // Insert new
     const { data, error } = await supabase
       .from('attendance')
-      .insert([{ employee_id: employeeId, date, status, notes: reason, remarks, marked_by: markedBy }])
+      .insert([{ employee_id: employeeId, date, status, notes: reason, remarks, marked_by: markedBy, ...times }])
       .select('id')
       .single();
     if (error) throw error;
@@ -121,7 +132,7 @@ export async function markAttendance(
   }
 
   // Write audit log entry
-  await supabase.from('attendance_audit_log').insert([{
+  const { error: logErr } = await supabase.from('attendance_audit_log').insert([{
     attendance_id: attendanceId,
     employee_id: employeeId,
     date,
@@ -131,25 +142,22 @@ export async function markAttendance(
     reason: reason || null,
     remarks: remarks || null,
   }]);
+  if (logErr) throw logErr;
 }
 
 // Bulk mark attendance
-export async function bulkMarkAttendance(
-  employeeIds: string[],
-  date: string,
-  status: AttendanceStatus,
-  markedBy: string = 'System'
-): Promise<void> {
-  for (const empId of employeeIds) {
-    const { data: existing } = await supabase
-      .from('attendance')
-      .select('id, status')
-      .eq('employee_id', empId)
-      .eq('date', date)
-      .single();
-
-    await markAttendance(empId, date, status, 'Bulk mark', '', (existing as unknown as AttendanceRecord) ?? undefined, markedBy);
-  }
+export async function bulkMarkAttendance(employeeIds: string[], date: string, status: AttendanceStatus, markedBy: string = 'System'): Promise<void> {
+  if (!employeeIds.length) return;
+  const { data: before, error: readErr } = await supabase.from('attendance').select('employee_id, status').eq('date', date).in('employee_id', employeeIds);
+  if (readErr) throw readErr;
+  const old = new Map((before || []).map((r) => [r.employee_id, r.status as string]));
+  const { data: saved, error } = await supabase
+    .from('attendance')
+    .upsert(employeeIds.map((employee_id) => ({ employee_id, date, status, notes: 'Bulk mark', marked_by: markedBy })), { onConflict: 'employee_id,date' })
+    .select('id, employee_id');
+  if (error) throw error;
+  const { error: logErr } = await supabase.from('attendance_audit_log').insert((saved || []).map((r) => ({ attendance_id: r.id, employee_id: r.employee_id, date, previous_status: old.get(r.employee_id) ?? null, new_status: status, changed_by: markedBy, reason: 'Bulk mark' })));
+  if (logErr) throw logErr;
 }
 
 // Fetch audit log for an employee/date
@@ -218,14 +226,20 @@ export async function getMonthlyAttendance(
   const lastDay = new Date(year, month, 0).getDate();
   const endStr = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
-  const { data, error } = await supabase
-    .from('attendance')
-    .select('*, employees:employee_id(name, role, department, project)')
-    .gte('date', startStr)
-    .lte('date', endStr)
-    .order('date', { ascending: true });
-
-  if (error) throw error;
-  return data || [];
+  // The API returns at most 1,000 rows at a time, and a month for 40 people is more than that.
+  const all: AttendanceRecord[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('attendance')
+      .select('*, employees:employee_id(name, role, department, project)')
+      .gte('date', startStr)
+      .lte('date', endStr)
+      .order('date', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + 999);
+    if (error) throw error;
+    all.push(...((data || []) as AttendanceRecord[]));
+    if (!data || data.length < 1000) return all;
+  }
 }
 

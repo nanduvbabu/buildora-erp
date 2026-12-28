@@ -1,4 +1,4 @@
-# SanDune ERP & CRM System
+# Buildora ERP
 
 A full-stack, enterprise-grade Enterprise Resource Planning (ERP) and Customer Relationship Management (CRM) platform built for single-company engineering, construction, and operations management.
 
@@ -19,7 +19,7 @@ A full-stack, enterprise-grade Enterprise Resource Planning (ERP) and Customer R
 Below is the complete hierarchical breakdown of all modules, navigation menus, submenus, and their operational status as built.
 
 ```
-SanDune ERP
+Buildora ERP
 ├── 📊 Overview
 │   └── 📈 Dashboard (/)
 ├── 👥 Core HR
@@ -239,7 +239,7 @@ All migrations are located in the `/supabase` folder and must be applied in sequ
 ### 1. Clone & Install
 ```bash
 git clone <repository-url>
-cd sandune-main
+cd Buildora
 npm install
 ```
 

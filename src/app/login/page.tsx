@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { Google_Sans } from 'next/font/google';
 import { UserRound, LockKeyhole, Eye, EyeOff, ArrowRight, LoaderCircle } from 'lucide-react';
 import { useAuth } from '@/lib/context/AuthContext';
+import { AppMatix } from '@/components/ui/AppMatix';
 import { BuildoraLogo } from '@/components/ui/BuildoraLogo';
 import styles from './login.module.css';
 import type { BuildingSceneHandle } from './BuildingScene';
@@ -62,7 +63,7 @@ export default function LoginPage() {
     setError('');
 
     if (!identifier.includes('@')) {
-      setError('Username sign-in is not enabled yet. Please use your email address.');
+      setError('Enter your full email address.');
       return;
     }
 
@@ -119,8 +120,8 @@ export default function LoginPage() {
             <span style={{ fontSize: '0.95rem', fontWeight: 700, letterSpacing: '0.06em', color: '#0f172a' }}>
               BUILDORA
             </span>
-            <span style={{ fontSize: '0.68rem', fontWeight: 600, letterSpacing: '0.04em', color: '#d97706' }}>
-              by AppMatix Solutions
+            <span style={{ fontSize: '0.75rem', fontWeight: 450, color: '#b45309' }}>
+              by <AppMatix />
             </span>
           </div>
         </div>
@@ -149,8 +150,8 @@ export default function LoginPage() {
               inputMode="email"
               required
               autoComplete="username"
-              aria-label="Username or Email"
-              placeholder="Username or Email"
+              aria-label="Email"
+              placeholder="Email"
               className={styles.input}
               value={email}
               onChange={(e) => setEmail(e.target.value)}

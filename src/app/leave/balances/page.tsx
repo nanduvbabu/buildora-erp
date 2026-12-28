@@ -1,169 +1,33 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { getLeaveBalances, createLeaveBalance, updateLeaveBalance, deleteLeaveBalance, LeaveBalance } from '@/lib/services/leaveBalancesService';
-import { getEmployees, Employee } from '@/lib/services/employeeService';
-import styles from '../../expenses/expenses.module.css';
+import { useState } from 'react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { createLeaveBalance, updateLeaveBalance } from '@/lib/services/leaveBalancesService';
+import { exportToCSV } from '@/lib/utils/csvExport';
+import { friendlyError } from '@/lib/utils/errors';
+import { roleIn } from '@/lib/utils/roles';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { n } from '@/features/calc';
+import { insertRows, useRows, type Row } from '@/features/data';
+import { DataTable, Drawer, Field, Kpis, Note, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
+
+const KINDS = [['annual', 'Annual'], ['sick', 'Sick'], ['casual', 'Casual']] as const; const START: Row = { annual_total: 14, sick_total: 7, casual_total: 7 };
 
 export default function LeaveBalancesPage() {
-  const [balances, setBalances] = useState<LeaveBalance[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [loading, setLoading] = useState(true);
-  
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [showModal, setShowModal] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  
-  const [form, setForm] = useState({ employee_id: '', year, annual_total: 14, sick_total: 7, casual_total: 7 });
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [b, e] = await Promise.all([getLeaveBalances(year), getEmployees()]);
-      setBalances(b);
-      setEmployees(e);
-    } catch(e) { console.error(e); }
-    finally { setLoading(false); }
-  };
-
-  useEffect(() => { load(); }, [year]);
-
-  const handleDelete = async (id: string, empName?: string) => {
-    if (!window.confirm(`Are you sure you want to delete leave balance for ${empName || 'this employee'}?`)) return;
-    try {
-      await deleteLeaveBalance(id);
-      await load();
-    } catch (err) {
-      alert('Failed to delete leave balance.');
-    }
-  };
-
-  const openModal = (balance?: LeaveBalance) => {
-    if (balance) {
-      setEditingId(balance.id || null);
-      setForm({
-        employee_id: balance.employee_id,
-        year: balance.year,
-        annual_total: balance.annual_total,
-        sick_total: balance.sick_total,
-        casual_total: balance.casual_total
-      });
-    } else {
-      setEditingId(null);
-      setForm({ employee_id: '', year, annual_total: 14, sick_total: 7, casual_total: 7 });
-    }
-    setShowModal(true);
-  };
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      if (editingId) {
-        await updateLeaveBalance(editingId, form);
-      } else {
-        await createLeaveBalance(form);
-      }
-      setShowModal(false);
-      await load();
-    } catch (err) {
-      alert('Failed to save balance. Maybe they already have an entry for this year?');
-    } finally {
-      setSaving(false);
-    }
-  };
-
+  const me = useMe(); const hr = roleIn(me.role, 'HR_MANAGER'); const now = new Date().getFullYear(); const [year, setYear] = useState(now); const rows = useRows({ table: 'leave_balances', select: '*, employees(name, department)', eq: { year: String(year) } }), people = useRows({ table: 'employees', select: 'id, name, status', order: 'name', asc: true, skip: !hr }); const [form, setForm] = useState<Row | null>(null); const [fault, setFault] = useState(''); const [busy, setBusy] = useState(false);
+  const left = (r: Row, k: string) => n(r[`${k}_total`]) - n(r[`${k}_used`]); const missing = people.rows.filter((p) => p.status === 'Active' && !rows.rows.some((r) => r.employee_id === p.id)); const list = [...rows.rows].sort((a, b) => String(a.employees?.name).localeCompare(String(b.employees?.name)));
+  const save = async () => { if (!form || busy) return; const bad = !form.employee_id ? 'Choose the employee' : KINDS.some(([k]) => !/^\d{1,3}$/.test(String(form[`${k}_total`]))) ? 'Enter whole days, 0 or more' : ''; setFault(bad); if (bad) return; setBusy(true); const b = Object.fromEntries(KINDS.map(([k]) => [`${k}_total`, n(form[`${k}_total`])])); try { await (form.id ? updateLeaveBalance(form.id, b) : createLeaveBalance({ ...b, employee_id: form.employee_id, year })); notify('Leave days saved'); setForm(null); await rows.reload(); } catch (e) { setFault(friendlyError(e)); } finally { setBusy(false); } };
+  const fill = async () => { if (!(await askConfirm(`Give ${missing.length} ${missing.length === 1 ? 'person' : 'people'} their leave for ${year}?`, { action: 'Give leave', body: `${START.annual_total} annual, ${START.sick_total} sick and ${START.casual_total} casual days each. You can change anyone afterwards.` }))) return; setBusy(true); try { await insertRows('leave_balances', missing.map((p) => ({ employee_id: p.id, year, ...START }))); notify('Leave days added'); await rows.reload(); } catch (e) { showError(e, 'Leave days were not added'); } finally { setBusy(false); } };
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Leave Balances</h1>
-          <p className={styles.subtitle}>Track yearly leave allocations vs used for employees.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
-          <select value={year} onChange={e => setYear(Number(e.target.value))} className={styles.actionSelect} style={{ padding: '0.65rem', fontSize: '0.9rem' }}>
-            {[year-1, year, year+1].map(y => <option key={y} value={y}>{y}</option>)}
-          </select>
-          <button onClick={() => openModal()} className={styles.newBtn}>+ Allocate Leaves</button>
-        </div>
-      </header>
-
-      <div className={styles.tableCard}>
-        {loading ? <div className={styles.loading}>Loading balances...</div> : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Employee</th>
-                <th style={{ textAlign: 'center' }}>Annual (Used / Total)</th>
-                <th style={{ textAlign: 'center' }}>Sick (Used / Total)</th>
-                <th style={{ textAlign: 'center' }}>Casual (Used / Total)</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {balances.map(b => (
-                <tr key={b.id}>
-                  <td>
-                    <div className={styles.boldCell}>{b.employees?.name}</div>
-                    <div className={styles.subCell}>{b.employees?.role} - {b.employees?.department}</div>
-                  </td>
-                  <td align="center">
-                    <span className={styles.categoryBadge} style={{ background: b.annual_used >= b.annual_total ? 'rgba(239, 68, 68, 0.2)' : 'rgba(16, 185, 129, 0.2)', color: b.annual_used >= b.annual_total ? '#ef4444' : '#10b981' }}>
-                      {b.annual_used} / {b.annual_total}
-                    </span>
-                  </td>
-                  <td align="center">
-                    <span className={styles.categoryBadge} style={{ background: b.sick_used >= b.sick_total ? 'rgba(239, 68, 68, 0.2)' : 'rgba(245, 158, 11, 0.2)', color: b.sick_used >= b.sick_total ? '#ef4444' : '#f59e0b' }}>
-                      {b.sick_used} / {b.sick_total}
-                    </span>
-                  </td>
-                  <td align="center">
-                    <span className={styles.categoryBadge} style={{ background: b.casual_used >= b.casual_total ? 'rgba(239, 68, 68, 0.2)' : 'rgba(99, 102, 241, 0.2)', color: b.casual_used >= b.casual_total ? '#ef4444' : '#6366f1' }}>
-                      {b.casual_used} / {b.casual_total}
-                    </span>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                      <button className={styles.actionSelect} onClick={() => openModal(b)}>Edit</button>
-                      <button className={styles.deleteBtn} onClick={() => handleDelete(b.id!, b.employees?.name)}>Delete</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {balances.length === 0 && <tr><td colSpan={5} className={styles.loading}>No balances allocated for {year}.</td></tr>}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {showModal && (
-        <div className={styles.overlay} onClick={() => setShowModal(false)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()} style={{ maxWidth: '400px' }}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>{editingId ? 'Edit Balances' : 'Allocate Leaves'}</h2>
-              <button className={styles.closeBtn} onClick={() => setShowModal(false)}>✕</button>
-            </div>
-            <form onSubmit={handleCreate} className={styles.modalForm}>
-              <div className={styles.fg}><label className={styles.fl}>Employee</label>
-                <select required value={form.employee_id} onChange={e => setForm(f => ({...f, employee_id: e.target.value}))} className={styles.fi} disabled={!!editingId}>
-                  <option value="">Select Employee...</option>
-                  {employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-                </select>
-              </div>
-              <div className={styles.formGrid}>
-                <div className={styles.fg}><label className={styles.fl}>Year</label><input required type="number" value={form.year} onChange={e => setForm(f => ({...f, year: Number(e.target.value)}))} className={styles.fi} disabled={!!editingId} /></div>
-                <div className={styles.fg}><label className={styles.fl}>Annual Total</label><input required type="number" value={form.annual_total} onChange={e => setForm(f => ({...f, annual_total: Number(e.target.value)}))} className={styles.fi} /></div>
-                <div className={styles.fg}><label className={styles.fl}>Sick Total</label><input required type="number" value={form.sick_total} onChange={e => setForm(f => ({...f, sick_total: Number(e.target.value)}))} className={styles.fi} /></div>
-                <div className={styles.fg}><label className={styles.fl}>Casual Total</label><input required type="number" value={form.casual_total} onChange={e => setForm(f => ({...f, casual_total: Number(e.target.value)}))} className={styles.fi} /></div>
-              </div>
-              <div className={styles.modalFooter}>
-                <button type="submit" disabled={saving} className={styles.submitBtn}>{saving ? 'Saving...' : (editingId ? 'Save Changes' : 'Allocate')}</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+    <div className={s.page}>
+      <PageHeader group="People" title="Leave balances" help="Days allowed, used and left. Approved leave is taken off by itself." actions={hr && missing.length > 0 && !rows.loading && !rows.error && <button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void fill()}>Give leave to {missing.length} without a balance</button>} />
+      {(rows.error || people.error) && <Note tone="bad">{rows.error || people.error}</Note>}
+      {rows.rows.length > 1 && <Kpis items={[{ label: 'People with a balance', value: rows.rows.length }, ...KINDS.map(([k, l]) => ({ label: `${l} days left`, value: rows.rows.reduce((a, r) => a + left(r, k), 0) }))]} />}
+      <DataTable label="Leave balances" loading={rows.loading} rows={list} lead={<select className={`${s.input} ${s.auto}`} aria-label="Year" value={year} onChange={(e) => setYear(Number(e.target.value))}>{[now - 1, now, now + 1].map((y) => <option key={y}>{y}</option>)}</select>}
+        tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV(`leave-balances-${year}`, ['Employee', 'Department', 'Year', ...KINDS.flatMap(([, l]) => [`${l} allowed`, `${l} used`, `${l} left`])], shown.map((r) => [r.employees?.name || '', r.employees?.department || '', year, ...KINDS.flatMap(([k]) => [n(r[`${k}_total`]), n(r[`${k}_used`]), left(r, k)])]))}>Export CSV</button>} onOpen={hr ? (r) => { setFault(''); setForm(r); } : undefined} empty={`No leave balances for ${year}.`} cols={[{ label: 'Employee', cell: (r) => r.employees?.name || 'Former employee' }, { label: 'Department', cell: (r) => r.employees?.department || '–' }, ...KINDS.map(([k, l]) => ({ label: `${l} left`, right: true, cell: (r: Row) => <><strong>{left(r, k)}</strong> <small className={s.muted}>of {n(r[`${k}_total`])}</small></> }))]} />
+      {form && <Drawer title={form.employees?.name || 'Leave days'} sub={String(year)} onClose={() => setForm(null)} footer={<><button type="button" className={s.btn} onClick={() => setForm(null)}>Cancel</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button></>}>
+        {fault && <Note tone="bad">{fault}</Note>}<div className={s.form}>{KINDS.map(([k, l]) => <Field key={k} label={`${l} days allowed`} hint={`${n(form[`${k}_used`])} used`}><input type="number" min={0} max={365} value={form[`${k}_total`]} onChange={(e) => setForm({ ...form, [`${k}_total`]: e.target.value })} /></Field>)}</div></Drawer>}
     </div>
   );
 }

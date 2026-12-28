@@ -1,265 +1,45 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { Card } from '@/components/Card';
-import { Table } from '@/components/Table';
-import { getLeaveRequests, updateLeaveStatus, deleteLeaveRequest, LeaveRequest } from '@/lib/services/leaveService';
-import { deductLeaveBalance } from '@/lib/services/leaveBalancesService';
+import { useCallback, useEffect, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { canUserApprove, getApprovalWorkflows, type ApprovalWorkflowStep } from '@/lib/services/approvalService';
+import { deleteLeaveRequest, getLeaveRequests, updateLeaveStatus, type LeaveRequest } from '@/lib/services/leaveService';
+import { supabase } from '@/lib/supabase/client';
 import { exportToCSV } from '@/lib/utils/csvExport';
-import { useAuth } from '@/lib/context/AuthContext';
-import { getApprovalWorkflows, ApprovalWorkflowStep, canUserApprove } from '@/lib/services/approvalService';
-import styles from '../employees/page.module.css';
-import pageStyles from './leave.module.css';
+import { friendlyError, mustChange } from '@/lib/utils/errors';
+import { roleIn } from '@/lib/utils/roles';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { daysBetween, today } from '@/features/calc';
+import { useOpenNew } from '@/lib/ui/useOpenNew';
+import { LeaveForm } from '@/features/LeaveForm';
+import type { Row } from '@/features/data';
+import { DataTable, Drawer, Facts, Kpis, Note, showDate, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
+
+const days = (r: LeaveRequest) => daysBetween(r.start_date, r.end_date) + 1;
 
 export default function LeavePage() {
-  const { user } = useAuth();
-  const [requests, setRequests] = useState<LeaveRequest[]>([]);
-  const [workflows, setWorkflows] = useState<ApprovalWorkflowStep[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  const fetchRequests = async () => {
-    try {
-      const [data, wfData] = await Promise.all([
-        getLeaveRequests(),
-        getApprovalWorkflows('LEAVE')
-      ]);
-      setRequests(data);
-      setWorkflows(wfData);
-    } catch {
-      setError('Failed to load leave requests.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { fetchRequests(); }, []);
-
-  const handleExportCSV = () => {
-    const headers = ['Employee Name', 'Department', 'Leave Type', 'Start Date', 'End Date', 'Days', 'Reason', 'Status', 'Applied At'];
-    const rows = requests.map(r => {
-      const s = new Date(r.start_date);
-      const e = new Date(r.end_date);
-      const diffDays = Math.ceil((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-      return [
-        r.employees?.name || '',
-        r.employees?.department || '',
-        r.leave_type,
-        r.start_date,
-        r.end_date,
-        diffDays,
-        r.reason || '',
-        r.status,
-        r.created_at ? new Date(r.created_at).toLocaleDateString('en-IN') : ''
-      ];
-    });
-    exportToCSV(`Leave_Requests_${new Date().toISOString().slice(0, 10)}`, headers, rows);
-  };
-
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Are you sure you want to withdraw/delete this leave request?')) return;
-    try {
-      await deleteLeaveRequest(id);
-      await fetchRequests();
-    } catch {
-      alert('Failed to delete leave request.');
-    }
-  };
-
-  const handleStatusUpdate = async (id: string, status: 'Approved' | 'Rejected', currentStep: number = 1) => {
-    try {
-      if (status === 'Approved') {
-        const req = requests.find(r => r.id === id);
-        // Only deduct balance if this is the final step
-        const isFinalStep = workflows.length === 0 || currentStep >= workflows.length;
-        if (isFinalStep && req && req.employee_id && req.start_date && req.end_date) {
-          const s = new Date(req.start_date);
-          const e = new Date(req.end_date);
-          const diffDays = Math.ceil((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-          const days = Math.max(1, diffDays);
-          const year = s.getFullYear() || new Date().getFullYear();
-          await deductLeaveBalance(req.employee_id, req.leave_type, days, year);
-        }
-      }
-      await updateLeaveStatus(id, status, currentStep);
-      await fetchRequests();
-    } catch {
-      alert('Failed to update leave status.');
-    }
-  };
-
-
-  const getDuration = (start: string, end: string) => {
-    const s = new Date(start);
-    const e = new Date(end);
-    const days = Math.ceil((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-    const fmt = (d: string) => new Date(d).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' });
-    return `${days} day${days > 1 ? 's' : ''} (${fmt(start)} – ${fmt(end)})`;
-  };
-
-  const columns = [
-    {
-      header: 'Employee',
-      accessor: 'employees',
-      render: (_: unknown, row: LeaveRequest) => (
-        <div>
-          <div style={{ fontWeight: 600, color: '#f8fafc' }}>{row.employees?.name || '—'}</div>
-          <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.4)' }}>{row.employees?.department || ''}</div>
-        </div>
-      ),
-    },
-    { header: 'Leave Type', accessor: 'leave_type' },
-    {
-      header: 'Duration',
-      accessor: 'start_date',
-      render: (_: unknown, row: LeaveRequest) => getDuration(row.start_date, row.end_date),
-    },
-    {
-      header: 'Reason',
-      accessor: 'reason',
-      render: (v: string) => <span style={{ color: 'rgba(255,255,255,0.5)', fontSize: '0.85rem' }}>{v || '—'}</span>,
-    },
-    {
-      header: 'Status',
-      accessor: 'status',
-      render: (value: string, row: LeaveRequest) => {
-        const stepNum = row.current_approval_step || 1;
-        const totalSteps = workflows.length;
-        const showStepBadge = value === 'Pending' && totalSteps > 1;
-
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span className={`${styles.statusBadge} ${
-              value === 'Approved' ? styles.statusActive :
-              value === 'Rejected' ? styles.statusInactive :
-              styles.statusLeave
-            }`}>
-              {value}
-            </span>
-            {showStepBadge && (
-              <span style={{ fontSize: '0.7rem', color: '#93c5fd', fontWeight: 500 }}>
-                Step {stepNum} of {totalSteps}
-              </span>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      header: 'Actions',
-      accessor: 'id',
-      render: (id: string, row: LeaveRequest) => {
-        const stepNum = row.current_approval_step || 1;
-        const currentWorkflowStep = workflows.find(w => w.step_order === stepNum) || workflows[0];
-        const userAllowed = canUserApprove(user, currentWorkflowStep, {
-          employee_id: row.employee_id,
-          manager_id: row.employees?.manager_id
-        });
-
-        return (
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            {row.status === 'Pending' && userAllowed && (
-              <>
-                <button
-                  onClick={() => handleStatusUpdate(id, 'Approved', stepNum)}
-                  style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981', border: '1px solid rgba(16,185,129,0.3)', padding: '4px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '0.8rem', transition: 'all 0.2s' }}
-                >
-                  ✓ Approve
-                </button>
-                <button
-                  onClick={() => handleStatusUpdate(id, 'Rejected', stepNum)}
-                  style={{ background: 'rgba(239,68,68,0.15)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)', padding: '4px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '0.8rem', transition: 'all 0.2s' }}
-                >
-                  ✕ Reject
-                </button>
-              </>
-            )}
-            {row.status === 'Pending' && !userAllowed && (
-              <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.4)', fontStyle: 'italic' }}>
-                Pending Approver
-              </span>
-            )}
-            <button
-              onClick={() => handleDelete(id)}
-              style={{ background: 'rgba(239,68,68,0.15)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.3)', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '0.8rem', transition: 'all 0.2s' }}
-            >
-              Delete
-            </button>
-          </div>
-        );
-      },
-    },
-  ];
-
-  const pending = requests.filter(r => r.status === 'Pending').length;
-  const approved = requests.filter(r => r.status === 'Approved').length;
-  const rejected = requests.filter(r => r.status === 'Rejected').length;
-
+  const me = useMe(); const hr = roleIn(me.role, 'HR_MANAGER'); const [rows, setRows] = useState<LeaveRequest[] | null>(null); const [steps, setSteps] = useState<ApprovalWorkflowStep[]>([]); const [error, setError] = useState(''); const [mine, setMine] = useState(false); const [open, setOpen] = useState<LeaveRequest | null>(null); const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false); useOpenNew(() => setAsking(true));
+  const load = useCallback(async () => { try { const [r, w] = await Promise.all([getLeaveRequests(), getApprovalWorkflows('LEAVE')]); setRows(r); setSteps(w); setError(''); } catch (e) { setRows([]); setError(friendlyError(e)); } }, []); useEffect(() => { queueMicrotask(() => void load()); }, [load]);
+  const all = rows || []; const own = (r: LeaveRequest) => !!me.employeeId && r.employee_id === me.employeeId; const may = (r: LeaveRequest) => r.status === 'Pending' && canUserApprove(me.user, steps[(r.current_approval_step || 1) - 1], { employee_id: r.employee_id, manager_id: r.employees?.manager_id });
+  const now = today();
+  const decide = async (r: LeaveRequest, next: 'Approved' | 'Rejected') => { if (busy || (next === 'Rejected' && !(await askConfirm(`Reject this leave?`, { action: 'Reject', danger: true, body: `${r.employees?.name}, ${showDate(r.start_date)} to ${showDate(r.end_date)}.` })))) return; setBusy(true); try { const got = await updateLeaveStatus(r.id!, next); notify(got.status === next ? `Leave ${next.toLowerCase()}` : 'Your approval is saved', 'good', got.status === next ? undefined : 'It now goes to the next approver.'); setOpen(null); window.dispatchEvent(new Event('buildora:changed')); await load(); } catch (e) { showError(e, 'The request was not changed'); } finally { setBusy(false); } };
+  const cancel = async (r: LeaveRequest) => { if (!(await askConfirm('Cancel this leave?', { action: 'Cancel leave', danger: true, body: r.status === 'Approved' ? 'The days go back to the leave balance.' : undefined }))) return; try { await mustChange(supabase.from('leave_requests').update({ status: 'Cancelled' }).eq('id', r.id!).select('id')); notify('Leave cancelled'); setOpen(null); await load(); } catch (e) { showError(e, 'The leave was not cancelled'); } };
+  const remove = async (r: LeaveRequest) => { if (!(await askConfirm('Delete this leave request?', { action: 'Delete', danger: true, body: 'It disappears from the records. Cancel it instead to keep the history.' }))) return; try { await deleteLeaveRequest(r.id!); notify('Request deleted'); setOpen(null); await load(); } catch (e) { showError(e, 'The request was not deleted'); } };
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1>Leave Management</h1>
-          <p className={styles.subtitle}>Review and manage employee leave requests.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          <button
-            onClick={handleExportCSV}
-            style={{
-              background: 'rgba(16,185,129,0.12)',
-              border: '1px solid rgba(16,185,129,0.3)',
-              color: '#10b981',
-              padding: '0.6rem 1rem',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontWeight: 600,
-              fontSize: '0.875rem'
-            }}
-          >
-            📥 Export CSV
-          </button>
-          <Link href="/leave/apply" className={pageStyles.applyBtn}>
-            + Apply Leave
-          </Link>
-        </div>
-      </header>
-
-      {/* Summary cards */}
-      <div className={pageStyles.summaryGrid}>
-        <div className={pageStyles.summaryCard}>
-          <span className={pageStyles.summaryLabel}>Total Requests</span>
-          <span className={pageStyles.summaryValue}>{requests.length}</span>
-        </div>
-        <div className={`${pageStyles.summaryCard} ${pageStyles.pendingCard}`}>
-          <span className={pageStyles.summaryLabel}>⏳ Pending</span>
-          <span className={pageStyles.summaryValue}>{pending}</span>
-        </div>
-        <div className={`${pageStyles.summaryCard} ${pageStyles.approvedCard}`}>
-          <span className={pageStyles.summaryLabel}>✅ Approved</span>
-          <span className={pageStyles.summaryValue}>{approved}</span>
-        </div>
-        <div className={`${pageStyles.summaryCard} ${pageStyles.rejectedCard}`}>
-          <span className={pageStyles.summaryLabel}>❌ Rejected</span>
-          <span className={pageStyles.summaryValue}>{rejected}</span>
-        </div>
-      </div>
-
-      <Card>
-        {loading ? (
-          <div className={pageStyles.loadingState}>Loading leave requests...</div>
-        ) : error ? (
-          <div className={pageStyles.errorState}>{error}</div>
-        ) : requests.length === 0 ? (
-          <div className={pageStyles.emptyState}>
-            <p>No leave requests found.</p>
-            <Link href="/leave/apply" className={pageStyles.applyBtn}>Apply for the first leave →</Link>
-          </div>
-        ) : (
-          <Table columns={columns} data={requests} />
-        )}
-      </Card>
+    <div className={s.page}>
+      <PageHeader group="People" title="Leave" help="Ask for days off, and approve requests from your team." actions={<button type="button" className={`${s.btn} ${s.main}`} onClick={() => setAsking(true)}><Plus size={16} aria-hidden /> Ask for leave</button>} />
+      {error && <Note tone="bad">{error}</Note>}
+      {rows && !error && <Kpis items={[{ label: 'Waiting for you', value: all.filter(may).length }, { label: 'Waiting in total', value: all.filter((r) => r.status === 'Pending').length }, { label: 'On leave today', value: all.filter((r) => r.status === 'Approved' && r.start_date <= now && r.end_date >= now).length }, { label: 'Approved, still to come', value: all.filter((r) => r.status === 'Approved' && r.start_date > now).length }]} />}
+      <DataTable label="Leave requests" loading={!rows} rows={(mine ? all.filter(may) : all) as unknown as Row[]} lead={<label className={s.check}><input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} /> Waiting for me</label>}
+        tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV('leave', ['Employee', 'Department', 'Type', 'From', 'To', 'Days', 'Reason', 'Status'], shown.map((r) => [r.employees?.name || '', r.employees?.department || '', r.leave_type, r.start_date, r.end_date, days(r as LeaveRequest), r.reason || '', r.status || '']))}>Export CSV</button>} onOpen={(r) => setOpen(r as unknown as LeaveRequest)} empty={mine ? 'Nothing is waiting for you.' : 'No leave requests yet.'} cols={[{ label: 'Employee', cell: (r) => r.employees?.name || 'Former employee' }, { label: 'Type', cell: (r) => r.leave_type }, { label: 'From', cell: (r) => showDate(r.start_date) }, { label: 'To', cell: (r) => showDate(r.end_date) }, { label: 'Days', right: true, cell: (r) => days(r as LeaveRequest) }, { label: 'Status', cell: (r) => <><StatusBadge status={r.status} />{r.status === 'Pending' && steps.length > 1 && <small className={s.muted}> step {r.current_approval_step || 1} of {steps.length}</small>}</> }]} />
+      {asking && <LeaveForm onClose={() => setAsking(false)} onDone={() => { setAsking(false); void load(); }} />}
+      {open && <Drawer title={open.employees?.name || 'Leave request'} sub={<StatusBadge status={open.status || ''} />} onClose={() => setOpen(null)} footer={<>{hr && <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void remove(open)}>Delete</button>}{(own(open) || hr) && ['Pending', 'Approved'].includes(open.status || '') && <button type="button" className={s.btn} onClick={() => void cancel(open)}>Cancel leave</button>}{may(open) && <><button type="button" className={`${s.btn} ${s.danger}`} disabled={busy} onClick={() => void decide(open, 'Rejected')}>Reject</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void decide(open, 'Approved')}>Approve</button></>}</>}>
+        {open.status === 'Pending' && !may(open) && <Note>{own(open) ? 'Your request is waiting for approval.' : 'Another person has to decide this request.'}</Note>}
+        <Facts items={[['Type', open.leave_type], ['From', showDate(open.start_date)], ['To', showDate(open.end_date)], ['Days', days(open)], ['Department', open.employees?.department], ['Asked on', showDate(open.created_at)], ['Reason', open.reason]]} /></Drawer>}
     </div>
   );
 }
-

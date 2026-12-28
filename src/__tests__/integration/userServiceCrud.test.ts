@@ -7,20 +7,21 @@ import {
   updateUserStatus,
   getUserById,
   deleteUser,
-  AppUser,
 } from '@/lib/services/userService';
+import { fakeAdminUsers } from '../adminUsersServer';
 
 describe('User Service Stateful CRUD Integration Tests', () => {
   beforeEach(() => {
     resetTestDb();
+    fakeAdminUsers();
   });
 
   it('performs complete CRUD lifecycle for user records', async () => {
     // 1. CREATE: Insert a new user into app_users table
-    const newUserInput: Partial<AppUser> = {
+    const newUserInput = {
       employee_id: '123e4567-e89b-12d3-a456-426614174002', // Mike Johnson
       email: 'mike.johnson@sandune.com',
-      role: 'Safety Officer',
+      role_name: 'ENGINEER',
       status: 'Active',
       department: 'Safety',
       password: 'password123',
@@ -30,7 +31,7 @@ describe('User Service Stateful CRUD Integration Tests', () => {
     expect(createdUser).toBeDefined();
     expect(createdUser.id).toBeDefined();
     expect(createdUser.email).toBe('mike.johnson@sandune.com');
-    expect(createdUser.role).toBe('Safety Officer');
+    expect(createdUser.role).toBe('ENGINEER');
     expect(createdUser.status).toBe('Active');
 
     const createdId = createdUser.id!;
@@ -47,11 +48,11 @@ describe('User Service Stateful CRUD Integration Tests', () => {
     expect(fetchedUser?.employees?.name).toBe('Mike Johnson');
 
     // 3. UPDATE: Update user fields and status
-    await updateUser(createdId, { role: 'Senior Safety Lead', department: 'Executive' });
+    await updateUser(createdId, { role_name: 'PROJECT_MANAGER', department: 'Executive' });
     await updateUserStatus(createdId, 'Inactive');
 
     const updatedUser = await getUserById(createdId);
-    expect(updatedUser?.role).toBe('Senior Safety Lead');
+    expect(updatedUser?.role).toBe('PROJECT_MANAGER');
     expect(updatedUser?.department).toBe('Executive');
     expect(updatedUser?.status).toBe('Inactive');
 
@@ -132,5 +133,9 @@ describe('User Service Stateful CRUD Integration Tests', () => {
       const afterEmptyUpdate = await getUserById(targetUser.id!);
       expect(afterEmptyUpdate?.email).toBe(targetUser.email);
     });
+  });
+
+  it('passes on what the server says when it refuses', async () => {
+    await expect(updateUser('nobody', { status: 'Active' })).rejects.toThrow('This user does not exist.');
   });
 });

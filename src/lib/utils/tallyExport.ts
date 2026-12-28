@@ -1,3 +1,6 @@
+import { computeIndianTax } from '../services/taxAndApprovalService';
+import { toDay } from './dates';
+
 export interface TallyVoucherEntry {
   voucherType: 'Purchase' | 'Sales' | 'Payment' | 'Receipt' | 'Journal';
   voucherNumber: string;
@@ -121,11 +124,21 @@ export interface GstSummaryRow {
   netAmount: number;
 }
 
+/** A value inside quotes. A leading = + - @ would run as a formula in Excel, so it gets an apostrophe. */
+const cell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
+type Invoice = Record<string, unknown>;
+/** Only posted invoices are real sales. Each keeps the tax split it was issued with. */
+export function postedInvoices(rows: Invoice[], clientName: (id: string) => string | undefined) {
+  return rows.filter((r) => r.status === 'posted').map((inv) => { const taxable = Math.round((Number(inv.gross_amount) - Number(inv.retention_amount || 0)) * 100) / 100; return { inv, taxable, split: computeIndianTax({ taxableAmount: taxable, gstRate: Number(inv.gst_rate), isInterstate: !!inv.is_interstate }), party: clientName(String(inv.client_id)) || 'Client', date: toDay(new Date(String(inv.created_at))) }; });
+}
+export const salesVouchers = (rows: ReturnType<typeof postedInvoices>, project: string): TallyVoucherEntry[] => rows.map(({ inv, taxable, split, party, date }) => ({ voucherType: 'Sales', voucherNumber: String(inv.invoice_number), date, partyLedger: party, expenseOrIncomeLedger: `Contract Revenue - ${project}`, taxableAmount: taxable, cgstAmount: split.cgstAmount, sgstAmount: split.sgstAmount, igstAmount: split.igstAmount, narration: `${project} (${inv.billing_type})` }));
+export const gstRows = (rows: ReturnType<typeof postedInvoices>): GstSummaryRow[] => rows.map(({ inv, taxable, split, party, date }) => ({ docType: 'Client Invoice', docNumber: String(inv.invoice_number), date, party, taxableAmount: taxable, cgstAmount: split.cgstAmount, sgstAmount: split.sgstAmount, igstAmount: split.igstAmount, tdsAmount: 0, netAmount: Number(inv.net_receivable) || 0 }));
+
 export function buildGstSummaryCsv(rows: GstSummaryRow[]): string {
   const header = 'Doc Type,Doc #,Date,Party,Taxable (INR),CGST (INR),SGST (INR),IGST (INR),TDS (INR),Net Amount (INR)';
   const body = rows.map(
     (r) =>
-      `"${r.docType}","${r.docNumber}","${r.date}","${r.party.replace(/"/g, '""')}",${r.taxableAmount.toFixed(2)},${r.cgstAmount.toFixed(2)},${r.sgstAmount.toFixed(2)},${r.igstAmount.toFixed(2)},${r.tdsAmount.toFixed(2)},${r.netAmount.toFixed(2)}`
+      `${cell(r.docType)},${cell(r.docNumber)},"${r.date}",${cell(r.party)},${r.taxableAmount.toFixed(2)},${r.cgstAmount.toFixed(2)},${r.sgstAmount.toFixed(2)},${r.igstAmount.toFixed(2)},${r.tdsAmount.toFixed(2)},${r.netAmount.toFixed(2)}`
   );
   return [header, ...body].join('\n');
 }

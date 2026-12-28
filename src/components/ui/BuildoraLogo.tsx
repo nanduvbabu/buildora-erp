@@ -2,6 +2,7 @@ import React from 'react';
 
 interface BuildoraLogoProps {
   size?: number;
+  /** Left out, the mark follows the light or dark theme. */
   variant?: 'dark' | 'light';
 }
 
@@ -9,9 +10,9 @@ interface BuildoraLogoProps {
  * Vector SVG monogram mark for Buildora Construction ERP.
  * Matches the geometric amber & navy tower "B" brand mark.
  */
-export function BuildoraLogo({ size = 32, variant = 'dark' }: BuildoraLogoProps) {
-  const primary = variant === 'dark' ? '#f1f5f9' : '#0b1b2d';
-  const secondary = variant === 'dark' ? '#cbd5e1' : '#0b1b2d';
+export function BuildoraLogo({ size = 32, variant }: BuildoraLogoProps) {
+  const primary = variant === 'dark' ? '#f1f5f9' : variant === 'light' ? '#0b1b2d' : 'var(--logo-a)';
+  const secondary = variant === 'dark' ? '#cbd5e1' : variant === 'light' ? '#0b1b2d' : 'var(--logo-b)';
 
   return (
     <svg

@@ -1,358 +1,38 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { getEmployees, Employee } from '@/lib/services/employeeService';
-import { getMonthlyAttendance, AttendanceRecord } from '@/lib/services/attendanceService';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { Bars, ChartCard } from '@/components/charts';
+import { getEmployees, type Employee } from '@/lib/services/employeeService';
+import { getMonthlyAttendance, WORKED, type AttendanceRecord, type AttendanceStatus } from '@/lib/services/attendanceService';
 import { exportToCSV } from '@/lib/utils/csvExport';
-import styles from '../../expenses/expenses.module.css';
+import { friendlyError } from '@/lib/utils/errors';
+import { today } from '@/features/calc';
+import { DataTable, Kpis, Note } from '@/features/ui';
+import s from '@/features/features.module.css';
 
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
-];
-
-interface EmployeeMonthlySummary {
-  employee: Employee;
-  presentCount: number;
-  absentCount: number;
-  halfDayCount: number;
-  leaveCount: number;
-  wfhCount: number;
-  onDutyCount: number;
-  totalLogged: number;
-  attendanceRate: number; // percentage
-}
+const SERIES = [{ key: 'work', label: 'At work' }, { key: 'half', label: 'Half day' }, { key: 'leave', label: 'On leave' }, { key: 'absent', label: 'Absent' }];
 
 export default function AttendanceReportsPage() {
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-
-  const now = new Date();
-  const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1); // 1-12
-  const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
-  const [departmentFilter, setDepartmentFilter] = useState<string>('');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const [emps, records] = await Promise.all([
-        getEmployees(),
-        getMonthlyAttendance(selectedYear, selectedMonth),
-      ]);
-      setEmployees(emps);
-      setAttendanceRecords(records);
-    } catch (err) {
-      console.error('Failed to load attendance report:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadData();
-  }, [selectedMonth, selectedYear]);
-
-  // Compute monthly summaries
-  const summaries: EmployeeMonthlySummary[] = useMemo(() => {
-    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
-
-    return employees.map(emp => {
-      const empRecords = attendanceRecords.filter(r => r.employee_id === emp.id);
-
-      let presentCount = 0;
-      let absentCount = 0;
-      let halfDayCount = 0;
-      let leaveCount = 0;
-      let wfhCount = 0;
-      let onDutyCount = 0;
-
-      for (const rec of empRecords) {
-        switch (rec.status) {
-          case 'Present':
-            presentCount++;
-            break;
-          case 'Absent':
-            absentCount++;
-            break;
-          case 'Half Day':
-            halfDayCount++;
-            break;
-          case 'Leave':
-            leaveCount++;
-            break;
-          case 'Work From Home':
-            wfhCount++;
-            break;
-          case 'On Duty':
-            onDutyCount++;
-            break;
-        }
-      }
-
-      const totalEffectivePresent = presentCount + wfhCount + onDutyCount + halfDayCount * 0.5;
-      const totalLogged = empRecords.filter(r => r.status !== null).length;
-      // Calculate rate based on logged days or working days
-      const divisor = totalLogged > 0 ? totalLogged : Math.min(daysInMonth, 26);
-      const attendanceRate = divisor > 0 ? Math.min(100, Math.round((totalEffectivePresent / divisor) * 100)) : 0;
-
-      return {
-        employee: emp,
-        presentCount,
-        absentCount,
-        halfDayCount,
-        leaveCount,
-        wfhCount,
-        onDutyCount,
-        totalLogged,
-        attendanceRate,
-      };
-    });
-  }, [employees, attendanceRecords, selectedMonth, selectedYear]);
-
-  // Filtered summaries
-  const filteredSummaries = useMemo(() => {
-    return summaries.filter(s => {
-      const matchesDept = !departmentFilter || s.employee.department === departmentFilter;
-      const matchesSearch = !searchQuery ||
-        s.employee.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.employee.role.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesDept && matchesSearch;
-    });
-  }, [summaries, departmentFilter, searchQuery]);
-
-  // Departments list
-  const departments = useMemo(() => {
-    const set = new Set<string>();
-    employees.forEach(e => {
-      if (e.department) set.add(e.department);
-    });
-    return Array.from(set).sort();
-  }, [employees]);
-
-  // Overall KPI
-  const avgAttendance = useMemo(() => {
-    if (filteredSummaries.length === 0) return 0;
-    const sum = filteredSummaries.reduce((acc, s) => acc + s.attendanceRate, 0);
-    return Math.round(sum / filteredSummaries.length);
-  }, [filteredSummaries]);
-
-  const totalPresentCount = useMemo(() => {
-    return filteredSummaries.reduce((acc, s) => acc + s.presentCount + s.wfhCount + s.onDutyCount, 0);
-  }, [filteredSummaries]);
-
-  const totalAbsentCount = useMemo(() => {
-    return filteredSummaries.reduce((acc, s) => acc + s.absentCount, 0);
-  }, [filteredSummaries]);
-
-  const handleExportCSV = () => {
-    const headers = [
-      'Employee Name',
-      'Role',
-      'Department',
-      'Month',
-      'Year',
-      'Present Days',
-      'WFH Days',
-      'On Duty Days',
-      'Half Days',
-      'Absent Days',
-      'Leaves Taken',
-      'Total Logged Days',
-      'Attendance Rate (%)'
-    ];
-
-    const rows = filteredSummaries.map(s => [
-      s.employee.name,
-      s.employee.role,
-      s.employee.department || '',
-      MONTH_NAMES[selectedMonth - 1],
-      selectedYear,
-      s.presentCount,
-      s.wfhCount,
-      s.onDutyCount,
-      s.halfDayCount,
-      s.absentCount,
-      s.leaveCount,
-      s.totalLogged,
-      `${s.attendanceRate}%`
-    ]);
-
-    exportToCSV(`Attendance_Report_${MONTH_NAMES[selectedMonth - 1]}_${selectedYear}`, headers, rows);
-  };
-
+  const [month, setMonth] = useState(today().slice(0, 7)); const [people, setPeople] = useState<Employee[]>([]); const [marks, setMarks] = useState<AttendanceRecord[] | null>(null); const [error, setError] = useState('');
+  const load = useCallback(async () => { try { const [y, m] = month.split('-').map(Number); const [p, a] = await Promise.all([getEmployees(), getMonthlyAttendance(y, m)]); setPeople(p); setMarks(a); setError(''); } catch (e) { setMarks([]); setError(friendlyError(e)); } }, [month]); useEffect(() => { queueMicrotask(() => void load()); }, [load]);
+  const rows = useMemo(() => people.map((p) => {
+    const mine = (marks || []).filter((r) => r.employee_id === p.id); const c = (...x: AttendanceStatus[]) => mine.filter((r) => r.status && x.includes(r.status)).length; const counted = mine.filter((r) => r.status && r.status in WORKED); const worked = counted.reduce((a, r) => a + WORKED[r.status!]!, 0);
+    return { id: p.id, name: p.name, title: p.role, dept: p.department, active: p.status === 'Active', logged: mine.length, present: c('Present', 'Work From Home'), duty: c('On Duty'), half: c('Half Day'), leave: c('Leave'), absent: c('Absent'), off: c('Week Off', 'Holiday'), worked, counted: counted.length, rate: counted.length ? Math.round((worked / counted.length) * 100) : null };
+  }).filter((r) => (r.active || r.logged)), [people, marks]);
+  const ids = useMemo(() => new Set(rows.map((r) => r.id)), [rows]);
+  const byDay = useMemo(() => { const m = new Map<string, Record<string, number>>(); for (const r of marks || []) { if (!r.status || !ids.has(r.employee_id)) continue; const d = m.get(r.date) || { work: 0, half: 0, leave: 0, absent: 0 }; if (['Present', 'On Duty', 'Work From Home'].includes(r.status)) d.work++; else if (r.status === 'Half Day') d.half++; else if (r.status === 'Leave') d.leave++; else if (r.status === 'Absent') d.absent++; m.set(r.date, d); } return [...m].sort().map(([d, v]) => ({ label: String(Number(d.slice(8))), ...v })); }, [marks, ids]);
+  const counted = rows.reduce((a, r) => a + r.counted, 0), worked = rows.reduce((a, r) => a + r.worked, 0);
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Monthly Attendance Reports</h1>
-          <p className={styles.subtitle}>Aggregate monthly performance, attendance percentage, and absenteeism metrics.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button onClick={handleExportCSV} className={styles.newBtn} style={{ background: '#059669', borderColor: '#10b981' }}>
-            📥 Export CSV
-          </button>
-          <Link href="/attendance" className={styles.actionSelect} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>
-            ← Back to Daily Attendance
-          </Link>
-        </div>
-      </header>
-
-      {/* Filter Toolbar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', background: 'rgba(255,255,255,0.03)', padding: '16px 20px', borderRadius: '12px', marginBottom: '20px', border: '1px solid rgba(255,255,255,0.08)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Month</label>
-            <select
-              value={selectedMonth}
-              onChange={e => setSelectedMonth(Number(e.target.value))}
-              className={styles.fi}
-              style={{ width: 'auto' }}
-            >
-              {MONTH_NAMES.map((name, i) => (
-                <option key={i + 1} value={i + 1}>{name}</option>
-              ))}
-            </select>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Year</label>
-            <select
-              value={selectedYear}
-              onChange={e => setSelectedYear(Number(e.target.value))}
-              className={styles.fi}
-              style={{ width: 'auto' }}
-            >
-              {[2024, 2025, 2026, 2027].map(yr => (
-                <option key={yr} value={yr}>{yr}</option>
-              ))}
-            </select>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Department</label>
-            <select
-              value={departmentFilter}
-              onChange={e => setDepartmentFilter(e.target.value)}
-              className={styles.fi}
-              style={{ width: 'auto', minWidth: '160px' }}
-            >
-              <option value="">All Departments</option>
-              {departments.map(d => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Search Staff</label>
-            <input
-              type="text"
-              placeholder="Search name or role..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className={styles.fi}
-              style={{ width: 'auto', minWidth: '180px' }}
-            />
-          </div>
-        </div>
-
-        <div style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-          Period: <strong style={{ color: '#fff' }}>{MONTH_NAMES[selectedMonth - 1]} {selectedYear}</strong>
-        </div>
-      </div>
-
-      {/* Summary KPI Cards */}
-      <div className={styles.summaryGrid} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
-        <div className={styles.sumCard}>
-          <span className={styles.sumVal} style={{ color: '#6366f1' }}>{filteredSummaries.length}</span>
-          <span className={styles.sumLabel}>Total Employees</span>
-        </div>
-        <div className={styles.sumCard}>
-          <span className={styles.sumVal} style={{ color: avgAttendance >= 80 ? '#10b981' : avgAttendance >= 60 ? '#f59e0b' : '#ef4444' }}>
-            {avgAttendance}%
-          </span>
-          <span className={styles.sumLabel}>Avg Attendance Rate</span>
-        </div>
-        <div className={styles.sumCard}>
-          <span className={styles.sumVal} style={{ color: '#10b981' }}>{totalPresentCount}</span>
-          <span className={styles.sumLabel}>Total Present Records</span>
-        </div>
-        <div className={styles.sumCard}>
-          <span className={styles.sumVal} style={{ color: '#ef4444' }}>{totalAbsentCount}</span>
-          <span className={styles.sumLabel}>Total Absent Records</span>
-        </div>
-      </div>
-
-      {/* Attendance Summary Table */}
-      <div className={styles.tableCard}>
-        {loading ? (
-          <div className={styles.loading}>Generating attendance report...</div>
-        ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Employee</th>
-                <th style={{ textAlign: 'center' }}>Present / WFH</th>
-                <th style={{ textAlign: 'center' }}>Half Days</th>
-                <th style={{ textAlign: 'center' }}>Absent</th>
-                <th style={{ textAlign: 'center' }}>Leaves</th>
-                <th style={{ textAlign: 'center' }}>Total Logged</th>
-                <th style={{ minWidth: '160px' }}>Attendance %</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredSummaries.map(s => {
-                const totalPresent = s.presentCount + s.wfhCount + s.onDutyCount;
-                const barColor = s.attendanceRate >= 85 ? '#10b981' : s.attendanceRate >= 65 ? '#f59e0b' : '#ef4444';
-
-                return (
-                  <tr key={s.employee.id}>
-                    <td>
-                      <div className={styles.boldCell}>{s.employee.name}</div>
-                      <div className={styles.subCell}>{s.employee.role} {s.employee.department ? `• ${s.employee.department}` : ''}</div>
-                    </td>
-                    <td style={{ textAlign: 'center', color: '#10b981', fontWeight: 600 }}>
-                      {totalPresent}
-                    </td>
-                    <td style={{ textAlign: 'center', color: '#f59e0b' }}>
-                      {s.halfDayCount}
-                    </td>
-                    <td style={{ textAlign: 'center', color: s.absentCount > 0 ? '#ef4444' : '#64748b' }}>
-                      {s.absentCount}
-                    </td>
-                    <td style={{ textAlign: 'center', color: s.leaveCount > 0 ? '#818cf8' : '#64748b' }}>
-                      {s.leaveCount}
-                    </td>
-                    <td style={{ textAlign: 'center', color: '#94a3b8' }}>
-                      {s.totalLogged}
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ flex: 1, height: '8px', background: 'rgba(255,255,255,0.08)', borderRadius: '4px', overflow: 'hidden' }}>
-                          <div style={{ width: `${s.attendanceRate}%`, height: '100%', background: barColor, borderRadius: '4px' }} />
-                        </div>
-                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: barColor, minWidth: '40px', textAlign: 'right' }}>
-                          {s.attendanceRate}%
-                        </span>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {filteredSummaries.length === 0 && (
-                <tr>
-                  <td colSpan={7} className={styles.loading}>
-                    No employee attendance records found for this period.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        )}
-      </div>
+    <div className={s.page}>
+      <PageHeader group="People" title="Attendance report" help="One month for each person. Weekly offs and holidays do not count against anyone." actions={<><input className={`${s.input} ${s.auto}`} type="month" aria-label="Month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} /><Link href="/payroll" className={s.btn}>Open payroll</Link></>} />
+      {error && <Note tone="bad">{error}</Note>}
+      {!marks ? <p className={s.muted} role="status">Loading…</p> : <>
+        <Kpis items={[{ label: 'Attendance', value: counted ? `${Math.round((worked / counted) * 100)}%` : '–' }, { label: 'Days worked', value: worked }, { label: 'Days absent', value: rows.reduce((a, r) => a + r.absent, 0) }, { label: 'People below 80%', value: rows.filter((r) => r.rate !== null && r.rate < 80).length }]} />
+        <ChartCard title="People each day" note="How many people were present, away for half a day, on leave or absent each day." series={SERIES} data={byDay} empty="No attendance was marked in this month."><Bars data={byDay} series={SERIES} format={String} name="People each day" whole stacked /></ChartCard>
+        <DataTable label="Attendance by person" rows={rows} empty="No employees yet."
+          tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV(`attendance-report-${month}`, ['Employee', 'Job title', 'Department', 'Month', 'Present', 'On duty', 'Half days', 'Leave', 'Absent', 'Off days', 'Days worked', 'Attendance %'], shown.map((r) => [r.name, r.title, r.dept || '', month, r.present, r.duty, r.half, r.leave, r.absent, r.off, r.worked, r.rate ?? '']))}>Export CSV</button>} cols={[{ label: 'Employee', cell: (r) => <Link className={s.link} href={`/employees/${r.id}`}>{r.name}</Link> }, { label: 'Department', cell: (r) => r.dept || '–' }, { label: 'Present', right: true, cell: (r) => r.present }, { label: 'On duty', right: true, cell: (r) => r.duty }, { label: 'Half days', right: true, cell: (r) => r.half }, { label: 'Leave', right: true, cell: (r) => r.leave }, { label: 'Absent', right: true, cell: (r) => r.absent }, { label: 'Off days', right: true, cell: (r) => r.off }, { label: 'Attendance', right: true, cell: (r) => (r.rate === null ? 'Not marked' : `${r.rate}%`) }]} /></>}
     </div>
   );
 }

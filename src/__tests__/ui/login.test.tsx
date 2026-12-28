@@ -19,6 +19,8 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/login',
 }));
 
+vi.mock('next/font/google', () => ({ Google_Sans: () => ({ className: 'font', variable: 'font' }) }));
+
 // Mock AuthContext hook
 const mockUseAuth = vi.fn();
 vi.mock('@/lib/context/AuthContext', () => ({
@@ -42,10 +44,10 @@ describe('LoginPage UI Component & Interaction Unit Tests', () => {
   it('renders login card, header, input fields, and submit button', () => {
     render(<LoginPage />);
 
-    expect(screen.getByText('SanDune ERP')).toBeInTheDocument();
-    expect(screen.getByText('Sign in to your account')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('e.g. john.doe@sandune.com')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('••••••••')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
+    expect(screen.getByText('Sign in to continue')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Email')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Password')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /sign in/i })).toBeInTheDocument();
   });
 
@@ -53,13 +55,13 @@ describe('LoginPage UI Component & Interaction Unit Tests', () => {
     const user = userEvent.setup();
     render(<LoginPage />);
 
-    const emailInput = screen.getByPlaceholderText('e.g. john.doe@sandune.com') as HTMLInputElement;
-    const passwordInput = screen.getByPlaceholderText('••••••••') as HTMLInputElement;
+    const emailInput = screen.getByPlaceholderText('Email') as HTMLInputElement;
+    const passwordInput = screen.getByPlaceholderText('Password') as HTMLInputElement;
 
-    await user.type(emailInput, 'john.doe@sandune.com');
+    await user.type(emailInput, 'john.doe@example.test');
     await user.type(passwordInput, 'secret123');
 
-    expect(emailInput.value).toBe('john.doe@sandune.com');
+    expect(emailInput.value).toBe('john.doe@example.test');
     expect(passwordInput.value).toBe('secret123');
   });
 
@@ -67,16 +69,16 @@ describe('LoginPage UI Component & Interaction Unit Tests', () => {
     mockLogin.mockResolvedValueOnce(undefined);
     render(<LoginPage />);
 
-    const emailInput = screen.getByPlaceholderText('e.g. john.doe@sandune.com');
-    const passwordInput = screen.getByPlaceholderText('••••••••');
+    const emailInput = screen.getByPlaceholderText('Email');
+    const passwordInput = screen.getByPlaceholderText('Password');
     const submitButton = screen.getByRole('button', { name: /sign in/i });
 
-    fireEvent.change(emailInput, { target: { value: 'sarah.smith@sandune.com' } });
+    fireEvent.change(emailInput, { target: { value: 'sarah.smith@example.test' } });
     fireEvent.change(passwordInput, { target: { value: 'password123' } });
     fireEvent.click(submitButton);
 
     await waitFor(() => {
-      expect(mockLogin).toHaveBeenCalledWith('sarah.smith@sandune.com', 'password123');
+      expect(mockLogin).toHaveBeenCalledWith('sarah.smith@example.test', 'password123', expect.anything());
     });
   });
 
@@ -84,10 +86,11 @@ describe('LoginPage UI Component & Interaction Unit Tests', () => {
     mockLogin.mockRejectedValueOnce(new Error('User not found. Please check your email.'));
     render(<LoginPage />);
 
-    const emailInput = screen.getByPlaceholderText('e.g. john.doe@sandune.com');
+    const emailInput = screen.getByPlaceholderText('Email');
     const submitButton = screen.getByRole('button', { name: /sign in/i });
 
-    fireEvent.change(emailInput, { target: { value: 'invalid@sandune.com' } });
+    fireEvent.change(emailInput, { target: { value: 'invalid@example.test' } });
+    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'whatever1' } });
     fireEvent.click(submitButton);
 
     await waitFor(() => {
@@ -104,14 +107,15 @@ describe('LoginPage UI Component & Interaction Unit Tests', () => {
 
     render(<LoginPage />);
 
-    const emailInput = screen.getByPlaceholderText('e.g. john.doe@sandune.com');
-    const passwordInput = screen.getByPlaceholderText('••••••••');
+    const emailInput = screen.getByPlaceholderText('Email');
+    const passwordInput = screen.getByPlaceholderText('Password');
     const submitButton = screen.getByRole('button', { name: /sign in/i });
 
-    fireEvent.change(emailInput, { target: { value: 'john.doe@sandune.com' } });
+    fireEvent.change(emailInput, { target: { value: 'john.doe@example.test' } });
+    fireEvent.change(passwordInput, { target: { value: 'whatever1' } });
     fireEvent.click(submitButton);
 
-    expect(screen.getByRole('button', { name: /signing in.../i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /signing in/i })).toBeDisabled();
     expect(emailInput).toBeDisabled();
     expect(passwordInput).toBeDisabled();
 

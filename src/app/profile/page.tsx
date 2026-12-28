@@ -1,345 +1,70 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { Camera, KeyRound, Pencil } from 'lucide-react';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useAuth } from '@/lib/context/AuthContext';
+import { getEmployeeById, type Employee } from '@/lib/services/employeeService';
 import { supabase } from '@/lib/supabase/client';
-import styles from './profile.module.css';
+import { mustChange } from '@/lib/utils/errors';
+import { roleLabel } from '@/lib/utils/roles';
+import { notify, showError } from '@/lib/ui/dialogs';
+import { n, today } from '@/features/calc';
+import { useRows } from '@/features/data';
+import { PersonTop } from '@/features/PersonTop';
+import { ThemePicker } from '@/features/ThemePicker';
+import { Drawer, Facts, Field, Kpis, Note, showDate } from '@/features/ui';
+import s from '@/features/features.module.css';
 
 export default function ProfilePage() {
-  const { user, refreshUser } = useAuth();
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [passwordSaving, setPasswordSaving] = useState(false);
-  
-  // Profile Form State
-  const [form, setForm] = useState({
-    name: '',
-    phone: '',
-    role: '',
-    department: '',
-  });
-
-  // Password Form State
-  const [passForm, setPassForm] = useState({
-    currentPassword: '',
-    newPassword: '',
-    confirmPassword: ''
-  });
-
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (user) {
-      setForm({
-        name: user.employees?.name || '',
-        phone: user.employees?.phone || '',
-        role: user.employees?.role || '',
-        department: user.employees?.department || '',
-      });
-      setAvatarUrl(user.employees?.avatar_url || null);
-      setLoading(false);
-    }
-  }, [user]);
-
-  const handleAvatarClick = () => {
-    fileInputRef.current?.click();
+  const { user, refreshUser } = useAuth(); const p = user?.employees; const id = user?.employee_id; const now = today();
+  const [edit, setEdit] = useState<'details' | 'password' | null>(null); const [phone, setPhone] = useState(''); const [pass, setPass] = useState({ old: '', next: '', again: '' }); const [busy, setBusy] = useState(''); const [fault, setFault] = useState(''); const [full, setFull] = useState<Employee | null>(null);
+  const load = useCallback(async () => { if (id) try { setFull(await getEmployeeById(id)); } catch { /* the basics below still show */ } }, [id]); useEffect(() => { queueMicrotask(() => void load()); }, [load]);
+  const eq = { employee_id: id || undefined }; const marks = useRows({ table: 'attendance', select: 'id, date, status', eq, order: 'date', limit: 40, skip: !id }), balance = useRows({ table: 'leave_balances', eq: { ...eq, year: now.slice(0, 4) }, skip: !id }), leave = useRows({ table: 'leave_requests', eq, order: 'start_date', limit: 5, skip: !id }), tasks = useRows({ table: 'tasks', select: 'id, title, status, due_date, project_id, projects(name)', eq: { assigned_to: id || undefined }, order: 'due_date', asc: true, skip: !id }), boss = useRows({ table: 'employees', select: 'id, name', eq: { id: full?.manager_id || undefined }, skip: !full?.manager_id });
+  const name = p?.name || user?.email || 'You'; const photo = p?.avatar_url || (user as { avatar_url?: string } | null)?.avatar_url;
+  const open = tasks.rows.filter((t) => t.status !== 'Completed'); const late = open.filter((t) => t.due_date && t.due_date < now).length; const month = marks.rows.filter((r) => String(r.date).startsWith(now.slice(0, 7))); const present = month.filter((r) => ['Present', 'Work From Home', 'On Duty'].includes(r.status)).length + month.filter((r) => r.status === 'Half Day').length / 2; const b = balance.rows[0]; const left = b ? ['annual', 'sick', 'casual'].reduce((a, k) => a + n(b[`${k}_total`]) - n(b[`${k}_used`]), 0) : null;
+  const start = (what: 'details' | 'password') => { setFault(''); setPhone(p?.phone || ''); setPass({ old: '', next: '', again: '' }); setEdit(what); };
+  const savePhone = async () => { if (phone && !/^[+\d][\d\s()-]{6,18}$/.test(phone.trim())) return setFault('The phone number does not look right'); setBusy('phone'); try { await mustChange(supabase.from('employees').update({ phone: phone.trim() || null }).eq('id', id!).select('id')); await refreshUser?.(); await load(); setEdit(null); notify('Profile saved'); } catch (e) { showError(e, 'Your profile was not saved'); } finally { setBusy(''); } };
+  const savePhoto = async (f?: File) => {
+    if (!f || !id) return; if (!/^image\/(jpeg|png|webp)$/.test(f.type)) return notify('Use a JPG, PNG or WebP picture', 'bad'); if (f.size > 3e6) return notify('The picture is larger than 3 MB', 'bad'); setBusy('photo');
+    try { const path = `${crypto.randomUUID()}.${f.type.split('/')[1].replace('jpeg', 'jpg')}`; const up = await supabase.storage.from('avatars').upload(path, f); if (up.error) throw up.error; const url = supabase.storage.from('avatars').getPublicUrl(path).data.publicUrl; await mustChange(supabase.from('employees').update({ avatar_url: url }).eq('id', id).select('id')); await refreshUser?.(); notify('Photo changed'); } catch (e) { showError(e, 'The photo was not changed'); } finally { setBusy(''); }
   };
-
-  const uploadAvatar = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    try {
-      setSaving(true);
-      
-      if (!event.target.files || event.target.files.length === 0) {
-        throw new Error('You must select an image to upload.');
-      }
-      
-      const file = event.target.files[0];
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${user?.id}-${Math.random()}.${fileExt}`;
-      const filePath = `${fileName}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('avatars')
-        .upload(filePath, file);
-
-      if (uploadError) throw uploadError;
-
-      const { data } = supabase.storage.from('avatars').getPublicUrl(filePath);
-      
-      if (user?.employee_id) {
-        const { error: empUpdateError } = await supabase
-          .from('employees')
-          .update({ avatar_url: data.publicUrl })
-          .eq('id', user.employee_id);
-          
-        if (empUpdateError) throw empUpdateError;
-      }
-      
-      if (user?.id) {
-        const { error: userUpdateError } = await supabase
-          .from('app_users')
-          .update({ avatar_url: data.publicUrl })
-          .eq('id', user.id);
-          
-        if (userUpdateError) throw userUpdateError;
-      }
-
-      setAvatarUrl(data.publicUrl);
-      if (refreshUser) refreshUser();
-      alert('Profile picture updated successfully!');
-    } catch (error: any) {
-      alert(error.message || 'Error uploading avatar');
-    } finally {
-      setSaving(false);
-    }
+  const savePass = async () => {
+    const bad = !pass.old ? 'Enter your current password' : pass.next.length < 8 ? 'The new password needs at least 8 characters' : pass.next !== pass.again ? 'The two new passwords are different' : pass.next === pass.old ? 'Choose a password you are not using now' : ''; setFault(bad); if (bad) return; setBusy('pass');
+    try { const check = await supabase.auth.signInWithPassword({ email: user!.email, password: pass.old }); if (check.error) { setFault('Your current password is not right.'); return; } const { error } = await supabase.auth.updateUser({ password: pass.next }); if (error) throw error; setEdit(null); notify('Password changed'); } catch (e) { showError(e, 'The password was not changed'); } finally { setBusy(''); }
   };
-
-  const handleProfileSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setSaving(true);
-      
-      if (user?.employee_id) {
-        const { error: empError } = await supabase
-          .from('employees')
-          .update({
-            name: form.name,
-            phone: form.phone,
-            role: form.role,
-            department: form.department
-          })
-          .eq('id', user.employee_id);
-          
-        if (empError) throw empError;
-      }
-      
-      if (user?.id) {
-        const { error: userError } = await supabase
-          .from('app_users')
-          .update({
-            department: form.department
-          })
-          .eq('id', user.id);
-          
-        if (userError) throw userError;
-      }
-      
-      if (refreshUser) refreshUser();
-      alert('Profile updated successfully!');
-    } catch (error: any) {
-      alert(error.message || 'Error updating profile');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handlePasswordSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user?.email) {
-      alert('User email not found.');
-      return;
-    }
-    if (!passForm.currentPassword) {
-      alert('Please enter your current password.');
-      return;
-    }
-    if (passForm.newPassword !== passForm.confirmPassword) {
-      alert("Passwords don't match!");
-      return;
-    }
-    if (passForm.newPassword.length < 6) {
-      alert('Password must be at least 6 characters.');
-      return;
-    }
-    
-    try {
-      setPasswordSaving(true);
-      
-      // Verify current password with Supabase Auth
-      const { error: verifyError } = await supabase.auth.signInWithPassword({
-        email: user.email,
-        password: passForm.currentPassword,
-      });
-
-      if (verifyError) {
-        throw new Error('Current password is incorrect.');
-      }
-
-      // Update Supabase Auth Password
-      const { error: authError } = await supabase.auth.updateUser({
-        password: passForm.newPassword
-      });
-      
-      if (authError) throw authError;
-
-      // Plaintext app_users.password write is removed for security
-      
-      setPassForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      alert('Password changed successfully!');
-    } catch (error: any) {
-      alert(error.message || 'Error changing password');
-    } finally {
-      setPasswordSaving(false);
-    }
-  };
-
-  if (loading) return <div className={styles.container}>Loading profile...</div>;
-
-  const initials = (user?.employees?.name || user?.email || 'User')
-    .split(' ')
-    .map((n: string) => n[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
-
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <h1 className={styles.title}>My Profile</h1>
-        <p className={styles.subtitle}>Manage your personal information and security preferences.</p>
-      </header>
-
-      <div className={styles.grid}>
-        {/* Left Column: Avatar & Summary */}
-        <div className={styles.card}>
-          <div className={styles.avatarSection}>
-            <div className={styles.avatarWrapper} onClick={handleAvatarClick}>
-              {avatarUrl ? (
-                <img src={avatarUrl} alt="Avatar" className={styles.avatarImage} />
-              ) : (
-                <span>{initials}</span>
-              )}
-              <div className={styles.uploadOverlay}>Change Picture</div>
-              <input 
-                type="file" 
-                ref={fileInputRef} 
-                onChange={uploadAvatar} 
-                accept="image/*" 
-                className={styles.fileInput} 
-              />
-            </div>
-            <div>
-              <div className={styles.nameBadge}>{form.name || user?.email}</div>
-              <div className={styles.roleBadge}>{user?.role}</div>
-            </div>
-            
-            <p style={{ marginTop: '16px', color: 'var(--text-secondary)', fontSize: '14px' }}>
-              {user?.email}
-            </p>
-          </div>
-        </div>
-
-        {/* Right Column: Forms */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          
-          {/* Profile Form */}
-          <div className={styles.card}>
-            <h2 className={styles.sectionTitle}>👤 Personal Information</h2>
-            <form onSubmit={handleProfileSave}>
-              <div className={styles.formGrid}>
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Full Name</label>
-                  <input 
-                    type="text" 
-                    value={form.name} 
-                    onChange={e => setForm({...form, name: e.target.value})} 
-                    className={styles.input} 
-                    required 
-                  />
-                </div>
-                
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Phone Number</label>
-                  <input 
-                    type="tel" 
-                    value={form.phone} 
-                    onChange={e => setForm({...form, phone: e.target.value})} 
-                    className={styles.input} 
-                  />
-                </div>
-                
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Job Title</label>
-                  <input 
-                    type="text" 
-                    value={form.role} 
-                    onChange={e => setForm({...form, role: e.target.value})} 
-                    className={styles.input} 
-                  />
-                </div>
-                
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Department</label>
-                  <input 
-                    type="text" 
-                    value={form.department} 
-                    onChange={e => setForm({...form, department: e.target.value})} 
-                    className={styles.input} 
-                  />
-                </div>
-              </div>
-              
-              <div className={styles.actions}>
-                <button type="submit" className={`${styles.btn} ${styles.btnPrimary}`} disabled={saving}>
-                  {saving ? 'Saving...' : 'Save Changes'}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* Password Form */}
-          <div className={styles.card}>
-            <h2 className={styles.sectionTitle}>🔒 Security & Password</h2>
-            <form onSubmit={handlePasswordSave}>
-              <div className={styles.formGrid}>
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Current Password</label>
-                  <input 
-                    type="password" 
-                    value={passForm.currentPassword} 
-                    onChange={e => setPassForm({...passForm, currentPassword: e.target.value})} 
-                    className={styles.input} 
-                    required 
-                  />
-                </div>
-
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>New Password</label>
-                  <input 
-                    type="password" 
-                    value={passForm.newPassword} 
-                    onChange={e => setPassForm({...passForm, newPassword: e.target.value})} 
-                    className={styles.input} 
-                    required 
-                    minLength={6}
-                  />
-                </div>
-                
-                <div className={styles.formGroup}>
-                  <label className={styles.label}>Confirm New Password</label>
-                  <input 
-                    type="password" 
-                    value={passForm.confirmPassword} 
-                    onChange={e => setPassForm({...passForm, confirmPassword: e.target.value})} 
-                    className={styles.input} 
-                    required 
-                    minLength={6}
-                  />
-                </div>
-              </div>
-              
-              <div className={styles.actions}>
-                <button type="submit" className={`${styles.btn} ${styles.btnPrimary}`} disabled={passwordSaving}>
-                  {passwordSaving ? 'Updating...' : 'Update Password'}
-                </button>
-              </div>
-            </form>
-          </div>
-
-        </div>
+    <div className={s.page}>
+      <PersonTop name={name} sub={[p?.role, p?.department].filter(Boolean).join(', ') || user?.email} badge={roleLabel(user?.role)} tone="info" photo={photo}
+        camera={id && <><Camera size={16} aria-hidden /><span className={s.sr}>{busy === 'photo' ? 'Uploading…' : 'Change photo'}</span><input type="file" accept="image/jpeg,image/png,image/webp" disabled={!!busy} onChange={(e) => { void savePhoto(e.target.files?.[0]); e.target.value = ''; }} /></>}
+        actions={<><button type="button" className={s.btn} onClick={() => start('password')}><KeyRound size={16} aria-hidden /> Change password</button>{id && <button type="button" className={`${s.btn} ${s.main}`} onClick={() => start('details')}><Pencil size={16} aria-hidden /> Edit profile</button>}</>} />
+      {!id && <Note tone="warn">Your login is not linked to an employee record. Ask an administrator to link it.</Note>}
+      {id && <Kpis items={[{ label: 'Days present this month', value: present, meta: `${month.length} ${month.length === 1 ? 'day' : 'days'} marked` }, { label: 'Leave days left', value: left ?? 'Not set', meta: b ? 'Annual, sick and casual' : 'Ask HR to set your balance' }, { label: 'My open tasks', value: open.length, meta: late ? `${late} late` : 'Nothing is late', tone: late ? 'negative' : 'positive' }, { label: 'Leave requests waiting', value: leave.rows.filter((r) => r.status === 'Pending').length }]} />}
+      <div className={s.two}>
+        <section className={s.panel}><h2 className={s.h3}>Contact and work</h2>
+          <Facts items={[['Email', user?.email], ['Phone', p?.phone || 'Not set'], ['Employee number', full?.employee_id || 'Not set'], ['Joined', full?.joining_date ? showDate(full.joining_date) : 'Not set'], ['Works at', full?.project || 'Head office'], ['Reports to', full?.manager_id ? boss.rows[0]?.name || 'Not visible to you' : 'Nobody']]} />
+          <p className={`${s.muted} ${s.small}`}>Ask HR to change your name, job title or department.</p></section>
+        <section className={s.panel}><h2 className={s.h3}>How Buildora looks</h2>
+          <ThemePicker />
+          <p className={`${s.muted} ${s.small}`}>Your choice stays on this device.</p></section>
       </div>
+      {id && <div className={s.two}>
+        <section className={s.panel}><div className={s.split}><h2 className={s.h3}>My tasks</h2><Link href="/tasks" className={s.link}>All tasks</Link></div>
+          {open.length ? <ul className={s.todo}>{open.slice(0, 5).map((t) => <li key={t.id}><Link href="/tasks">{t.title}<br /><small>{t.projects?.name || (t.project_id ? 'Another project' : 'No project')}</small></Link><StatusBadge status={t.due_date && t.due_date < now ? `Due ${showDate(t.due_date)}` : t.status} variant={t.due_date && t.due_date < now ? 'danger' : undefined} /></li>)}</ul> : <p className={s.muted}>You have no open tasks.</p>}</section>
+        <section className={s.panel}><div className={s.split}><h2 className={s.h3}>My leave</h2><Link href="/leave?new=1" className={s.link}>Ask for leave</Link></div>
+          {leave.rows.length ? <ul className={s.todo}>{leave.rows.map((r) => <li key={r.id}><Link href="/leave">{r.leave_type}<br /><small>{showDate(r.start_date)} to {showDate(r.end_date)}</small></Link><StatusBadge status={r.status} /></li>)}</ul> : <p className={s.muted}>You have not asked for leave yet.</p>}</section>
+      </div>}
+      {edit === 'details' && <Drawer title="Edit profile" onClose={() => setEdit(null)} footer={<><button type="button" className={s.btn} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={`${s.btn} ${s.main}`} disabled={!!busy} onClick={() => void savePhone()}>{busy === 'phone' ? 'Saving…' : 'Save changes'}</button></>}>
+        {fault && <Note tone="bad">{fault}</Note>}
+        <Field label="Phone" hint="Include the country code, such as +91"><input type="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>
+        <Facts items={[['Name', name], ['Job title', p?.role || 'Not set'], ['Department', p?.department || 'Not set'], ['Email', user?.email]]} /><p className={`${s.muted} ${s.small}`}>Only HR can change these.</p></Drawer>}
+      {edit === 'password' && <Drawer title="Change password" onClose={() => setEdit(null)} footer={<><button type="button" className={s.btn} onClick={() => setEdit(null)}>Cancel</button><button type="submit" form="password" className={`${s.btn} ${s.main}`} disabled={!!busy}>{busy === 'pass' ? 'Saving…' : 'Save password'}</button></>}>
+        {fault && <Note tone="bad">{fault}</Note>}
+        <form id="password" className={s.stackList} onSubmit={(e) => { e.preventDefault(); void savePass(); }} noValidate><input type="text" name="username" autoComplete="username" value={user?.email || ''} readOnly hidden />
+          <Field label="Current password"><input type="password" autoComplete="current-password" value={pass.old} onChange={(e) => setPass({ ...pass, old: e.target.value })} /></Field>
+          <Field label="New password" hint="At least 8 characters"><input type="password" autoComplete="new-password" value={pass.next} onChange={(e) => setPass({ ...pass, next: e.target.value })} /></Field>
+          <Field label="New password again"><input type="password" autoComplete="new-password" value={pass.again} onChange={(e) => setPass({ ...pass, again: e.target.value })} /></Field></form></Drawer>}
     </div>
   );
 }

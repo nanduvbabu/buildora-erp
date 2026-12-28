@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { testDb, resetTestDb, createTestSupabaseClient } from '@/lib/supabase/testDb';
+import { fakeAdminUsers } from '@/__tests__/adminUsersServer';
 import { loginWithEmail } from '../authService';
 import { getUsers, createUser, updateUser, updateUserStatus } from '../userService';
 import { getEmployees, createEmployee, updateEmployee } from '../employeeService';
@@ -9,6 +10,7 @@ import { computePayroll, savePayrollRun, getPayrollHistory } from '../payrollSer
 
 describe('Local Database Infrastructure & Integration Testing (Requirement R2)', () => {
   beforeEach(() => {
+    fakeAdminUsers();
     resetTestDb();
   });
 
@@ -94,14 +96,14 @@ describe('Local Database Infrastructure & Integration Testing (Requirement R2)',
       const users = await getUsers();
       expect(users.length).toBeGreaterThan(0);
       expect(users[0].employees).toBeDefined();
-      expect(users[0].employees?.name).toBe('John Doe');
+      expect(users[0].employees?.name).toBe('Sarah Smith'); // newest first
     });
 
     it('creates a new user and updates status', async () => {
       const newUser = await createUser({
         employee_id: '123e4567-e89b-12d3-a456-426614174003',
         email: 'emily.chen@sandune.com',
-        role: 'Architect',
+        role_name: 'ENGINEER',
         status: 'Active',
         department: 'Design',
         password: 'securepass123',

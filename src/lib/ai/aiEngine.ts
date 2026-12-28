@@ -39,252 +39,46 @@ export interface ProcessQueryContext {
   authHeader?: string;
 }
 
-/**
- * Main AI Engine Process Function
- */
+const MONEY_ROLES = ['SUPER_ADMIN', 'ADMIN', 'MD', 'DIRECTOR', 'PROJECT_MANAGER', 'QS', 'ACCOUNTS_HEAD', 'PURCHASE_HEAD'];
+const START = ['What waits for approval?', 'Show my tasks', 'How to ask for leave', 'Draft an email'];
+const say = (text: string, actionCard?: ChatMessage['actionCard'], suggestedPrompts: string[] = START): ChatMessage => ({ id: generateId(), sender: 'assistant', text, timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }), actionCard, suggestedPrompts });
+
+/** Answers from the records and the page list. The Gemini agent takes over when it is set up and nothing here fits. */
 export async function processAIQuery(ctx: ProcessQueryContext): Promise<ChatMessage> {
-  const query = ctx.query.trim().toLowerCase();
-  const role = ctx.userRole || 'VIEWER';
-  const name = ctx.userName || 'there';
+  try { return await answer(ctx); } catch (e) { console.error('Assistant', e); return say('I could not read the records just now. Please try again in a minute.'); }
+}
 
-  // 0. Force Gemini API if user requested it explicitly
-  if (ctx.useGemini && process.env.GEMINI_API_KEY) {
-    const agentResponse = await runGeminiAgent(ctx);
-    if (agentResponse) return agentResponse;
+async function answer(ctx: ProcessQueryContext): Promise<ChatMessage> {
+  const query = ctx.query.trim().toLowerCase(); const role = ctx.userRole || 'VIEWER'; const has = (...w: string[]) => w.some((x) => query.includes(x));
+  if (ctx.useGemini && process.env.GEMINI_API_KEY) { const r = await runGeminiAgent(ctx); if (r) return r; }
+
+  if (has('draft', 'compose', 'email', 'write a letter')) { const d = composeSmartEmail({ intent: query, senderName: ctx.userName }); return say(`Here is a draft: **${d.title}**. Fill in the parts in [brackets] before you send it.`, { type: 'email', title: d.title, emailData: d }, ['Draft a payment reminder', 'Draft a letter to a vendor', 'Draft a project update']); }
+
+  const guide = WORKFLOW_GUIDES.find((g) => g.keywords.some((k) => query.includes(k)) || query.includes(g.title.toLowerCase()));
+  if (guide) return say(`**${guide.title}**\n\n${guide.steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}`, { type: 'navigation', title: guide.category, route: guide.targetRoute, routeLabel: 'Open this page' });
+
+  if (has('pending', 'waits for', 'waiting for', 'to approve', 'leave request') || (has('approval') && !has('step', 'limit'))) {
+    const a = await getPendingApprovals(ctx.authHeader); const l = a.leaveRequests.length, e = a.expenses.length;
+    if (!a.totalCount) return say('No leave or expenses are waiting for a decision.', { type: 'navigation', title: 'Leave', route: '/leave', routeLabel: 'Open Leave' });
+    return say(`**${a.totalCount}** leave and expense ${a.totalCount === 1 ? 'request is' : 'requests are'} waiting for a decision. Orders and bills that wait for you are on the dashboard.`, { type: 'approvals', title: 'Waiting for a decision', approvalsData: a, route: l || !e ? '/leave' : '/expenses', routeLabel: l || !e ? 'Open Leave' : 'Open Expenses' }, ['Show urgent tasks', 'Show my tasks', 'Draft an email']);
   }
 
-  // 1. Check for Pending Approvals Intent
-  if (
-    query.includes('approval') ||
-    query.includes('pending') ||
-    query.includes('leave request') ||
-    query.includes('review leaves')
-  ) {
-    const approvals = await getPendingApprovals(ctx.authHeader);
-    const count = approvals.totalCount;
-
-    if (count === 0) {
-      return {
-        id: generateId(),
-        sender: 'assistant',
-        text: `✨ Great news! There are currently **no pending approvals** in the queue. All leave applications and expense submissions are up to date.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        actionCard: {
-          type: 'navigation',
-          title: 'Review Leave Management Queue',
-          route: '/leave',
-          routeLabel: 'Open Leave Requests',
-        },
-        suggestedPrompts: ['Show my tasks', 'How to apply for leave', 'Check today attendance'],
-      };
-    }
-
-    return {
-      id: generateId(),
-      sender: 'assistant',
-      text: `🔔 Found **${count} pending approval${count > 1 ? 's' : ''}** requiring attention (Leave requests & Expense claims). Here is the live status:`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      actionCard: {
-        type: 'approvals',
-        title: `Pending Approvals Queue (${count})`,
-        approvalsData: approvals,
-        route: '/leave',
-        routeLabel: 'Go to Approvals Portal',
-      },
-      suggestedPrompts: ['Show high priority tasks', 'Summarize active projects', 'Draft approval email'],
-    };
+  if (has('task', 'to do', 'todo', 'assigned to me')) {
+    const mine = has('my ', ' me'), urgent = has('urgent', 'high'); const tasks = await getTasksSummary({ priority: urgent ? 'High' : undefined, mine: mine ? ctx.userEmail : undefined }, ctx.authHeader); const what = `${urgent ? 'urgent ' : ''}open tasks`;
+    if (!tasks.length) return say(mine ? `You have no ${what}.` : `There are no ${what}.`, { type: 'navigation', title: 'Tasks', route: '/tasks', routeLabel: 'Open Tasks' });
+    return say(mine ? `Your ${what}, the nearest date first:` : `The ${what}, the nearest date first:`, { type: 'tasks', title: mine ? 'My tasks' : 'Open tasks', tasksData: tasks, route: '/tasks', routeLabel: 'Open Tasks' }, ['Show urgent tasks', 'What waits for approval?']);
   }
 
-  // 2. Check for Tasks Intent
-  if (
-    query.includes('task') ||
-    query.includes('todo') ||
-    query.includes('work item') ||
-    query.includes('assigned to me')
-  ) {
-    const isUrgent = query.includes('urgent') || query.includes('high');
-    const tasks = await getTasksSummary({ priority: isUrgent ? 'High' : undefined }, ctx.authHeader);
+  const about = /(?:summari[sz]e|summary of|details of|tell me about|who is)\s+(?:the\s+)?(?:project|employee|client)?\s*(.+?)[?.!]*$/.exec(query)?.[1];
+  if (about && about.length > 1) { const x = await summarizeParticularEntity(about, ctx.authHeader, MONEY_ROLES.includes(role)); return x ? say(`Here is what the records say about **${x.title}**:`, { type: 'summary', title: x.title, summaryData: x, route: x.actionLink?.href, routeLabel: x.actionLink?.label }) : say(`I found no project, employee or client called “${about}” that you can see.`); }
 
-    return {
-      id: generateId(),
-      sender: 'assistant',
-      text: `📋 Here are the **active ${isUrgent ? 'high-priority ' : ''}tasks** currently registered in the system:`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      actionCard: {
-        type: 'tasks',
-        title: isUrgent ? 'Urgent & High Priority Tasks' : 'All Active Tasks',
-        tasksData: tasks,
-        route: '/tasks/board',
-        routeLabel: 'Open Kanban Task Board',
-      },
-      suggestedPrompts: ['Check pending approvals', 'Where is project management?', 'Draft task update email'],
-    };
-  }
+  if (has('where am i', 'this page', 'current page')) { const c = SYSTEM_ROUTES.find((r) => r.href === ctx.currentRoute); return c ? say(`You are on **${c.name}**. ${c.description}${c.actions ? `\n\n${c.actions.map((x) => `- ${x}`).join('\n')}` : ''}`) : say('I have no notes about this page.'); }
 
-  // 3. Check for Email / Message Composition Intent
-  if (
-    query.includes('mail') ||
-    query.includes('email') ||
-    query.includes('draft') ||
-    query.includes('compose') ||
-    query.includes('write letter') ||
-    query.includes('send notice')
-  ) {
-    const emailDraft = composeSmartEmail({
-      intent: query,
-      senderName: ctx.userName || 'Operations Lead',
-    });
+  const page = findBestMatchingRoute(query);
+  if (page) { if (page.requiredRoles && !page.requiredRoles.includes(role)) return say(`**${page.name}** is not open to your role. Ask an administrator if you need it.`); return say(`**${page.name}**, under ${page.category}. ${page.description}`, { type: 'navigation', title: page.name, route: page.href, routeLabel: `Open ${page.name}` }); }
 
-    return {
-      id: generateId(),
-      sender: 'assistant',
-      text: `✉️ I have drafted a formal business communication for you (**${emailDraft.title}**). You can review, copy, or launch it directly in your email client:`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      actionCard: {
-        type: 'email',
-        title: emailDraft.title,
-        emailData: emailDraft,
-      },
-      suggestedPrompts: ['Draft another email for project update', 'Show pending approvals', 'Find employee'],
-    };
-  }
-
-  // 4. Check for Deep Entity Summarization Intent
-  if (
-    query.includes('summarize') ||
-    query.includes('summary of') ||
-    query.includes('overview of') ||
-    query.includes('details of') ||
-    query.includes('tell me about')
-  ) {
-    // Extract target query
-    const target = query
-      .replace(/summarize|summary of|overview of|details of|tell me about/gi, '')
-      .replace(/project|employee|staff|client|vendor/gi, '')
-      .trim();
-
-    if (target.length > 1) {
-      const summary = await summarizeParticularEntity(target, ctx.authHeader);
-      if (summary) {
-        return {
-          id: generateId(),
-          sender: 'assistant',
-          text: `📊 Here is the consolidated summary for **${summary.title}**:`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          actionCard: {
-            type: 'summary',
-            title: summary.title,
-            summaryData: summary,
-            route: summary.actionLink?.href,
-            routeLabel: summary.actionLink?.label,
-          },
-          suggestedPrompts: ['Draft email about this project', 'Show all tasks', 'Help me navigate'],
-        };
-      }
-    }
-  }
-
-  // 5. Check for Step-by-step Workflow Guides
-  const matchedGuide = WORKFLOW_GUIDES.find(g =>
-    g.keywords.some(k => query.includes(k)) || query.includes(g.title.toLowerCase())
-  );
-
-  if (matchedGuide) {
-    const formattedSteps = matchedGuide.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n');
-
-    return {
-      id: generateId(),
-      sender: 'assistant',
-      text: `📖 **Guide: ${matchedGuide.title}**\n\n${formattedSteps}`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      actionCard: {
-        type: 'navigation',
-        title: `Jump to ${matchedGuide.category}`,
-        route: matchedGuide.targetRoute,
-        routeLabel: `Go directly to ${matchedGuide.title.replace('How to ', '')}`,
-      },
-      suggestedPrompts: ['Show next steps', 'Are there any pending approvals?', 'Help me navigate'],
-    };
-  }
-
-  // 6. Navigation & Route Matching
-  const matchedRoute = findBestMatchingRoute(query);
-
-  if (matchedRoute) {
-    // Permission check
-    const isRestricted =
-      matchedRoute.requiredRoles &&
-      !matchedRoute.requiredRoles.includes(role) &&
-      role !== 'SUPER_ADMIN';
-
-    if (isRestricted) {
-      return {
-        id: generateId(),
-        sender: 'assistant',
-        text: `🔒 The **${matchedRoute.name}** module is restricted to authorized administrators (${matchedRoute.requiredRoles?.join(
-          ', '
-        )}). Your current system role is **${role}**.\n\nPlease contact a Super Admin if you require access to this area.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        suggestedPrompts: ['Show my accessible modules', 'Where is my profile?', 'Check my tasks'],
-      };
-    }
-
-    return {
-      id: generateId(),
-      sender: 'assistant',
-      text: `🧭 **${matchedRoute.icon} ${matchedRoute.name}** (${matchedRoute.category})\n\n${matchedRoute.description}\n\n💡 **Tip:** ${matchedRoute.tips}`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      actionCard: {
-        type: 'navigation',
-        title: matchedRoute.name,
-        route: matchedRoute.href,
-        routeLabel: `🚀 Open ${matchedRoute.name}`,
-      },
-      suggestedPrompts: [
-        `What can I do in ${matchedRoute.name}?`,
-        'Show pending approvals',
-        'Check active tasks',
-      ],
-    };
-  }
-
-  // 7. Contextual / Page-Specific Help
-  if (query.includes('where am i') || query.includes('current page') || query.includes('this page')) {
-    const current = SYSTEM_ROUTES.find(r => r.href === ctx.currentRoute) || SYSTEM_ROUTES[0];
-    return {
-      id: generateId(),
-      sender: 'assistant',
-      text: `📍 You are currently on **${current.icon} ${current.name}** (${current.category}).\n\n${current.description}\n\n**Common actions on this screen:**\n${(current.actions || []).map(a => `• ${a}`).join('\n')}`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      actionCard: {
-        type: 'navigation',
-        title: current.name,
-        route: current.href,
-        routeLabel: `Stay on ${current.name}`,
-      },
-      suggestedPrompts: ['Show pending approvals', 'Draft an email update', 'List all tasks'],
-    };
-  }
-
-  // 8. General Help / Default Greeting (or Gemini API Agent Fallback)
-  if (process.env.GEMINI_API_KEY) {
-    const agentResponse = await runGeminiAgent(ctx);
-    if (agentResponse) return agentResponse;
-  }
-
-  return {
-    id: generateId(),
-    sender: 'assistant',
-    text: `👋 Hello **${name}**! I am your SanDune ERP Intelligent Assistant.\n\nI can assist you with:\n• **Navigation:** Ask *"Where is payroll?"*, *"Show employee directory"*, or *"How to apply leave"*\n• **Approvals:** Ask *"Do I have pending approvals?"*\n• **Tasks:** Ask *"Show my tasks"* or *"List high priority todos"*\n• **Summaries:** Ask *"Summarize Project [Name]"* or *"Summarize staff [Name]"*\n• **Email Composer:** Ask *"Draft email to client about project delay"*\n\nHow can I help you right now?`,
-    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    suggestedPrompts: [
-      '🔔 Check Pending Approvals',
-      '📋 Show My Tasks',
-      '🏗️ Active Projects',
-      '⏰ Daily Attendance',
-      '✉️ Draft an Email',
-    ],
-  };
+  if (process.env.GEMINI_API_KEY) { const r = await runGeminiAgent(ctx); if (r) return r; }
+  return say(`Hello **${ctx.userName || 'there'}**. You can ask me:\n\n- where something is, such as “Where is payroll?”\n- how to do something, such as “How to run payroll”\n- about a record, such as “Tell me about” and a project name\n- what waits for approval, or for your tasks\n- to draft an email`);
 }
 
 function findBestMatchingRoute(query: string): RouteInfo | null {

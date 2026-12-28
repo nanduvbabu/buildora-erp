@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { csvNumber } from '../utils/csvParse';
 
 export interface BoqImportRow {
   item_code: string;
@@ -65,35 +66,26 @@ export function computeLineAmounts(quantity: number, unitRate: number, gstRate: 
   return { base, gstAmount, totalAmount };
 }
 
-export async function deriveBudgetFromBoq(projectId: string, boqVersionId: string) {
-  const { data: items, error } = await supabase
-    .from('boq_items')
-    .select('cost_code_id, total_amount')
-    .eq('project_id', projectId)
-    .eq('boq_version_id', boqVersionId);
-
+/** Makes the budget match this BOQ version exactly, in one database step. Lines from older versions are removed. */
+/** Reads a BOQ file. Columns are found by their heading, or by position when there is none that matches. */
+export function readBoqRows(table: string[][], codes: { id: string; code: string }[]) {
+  const [head, ...body] = table; if (!head || !body.length) throw new Error('The file is empty.');
+  const at = (name: string, i: number) => { const k = head.findIndex((h) => h.toLowerCase().replace(/[\s-]+/g, '_') === name); return k < 0 ? i : k; }; const num = (v: string, bad: number) => { const x = csvNumber(v); return Number.isNaN(x) ? bad : x; };
+  const c = { code: at('item_code', 0), text: at('description', 1), unit: at('unit', 2), qty: at('quantity', 3), rate: at('unit_rate', 4), gst: at('gst_rate', 5), cost: at('cost_code', 6) };
+  const { valid, errors } = validateBoqImportRows(body.map((r) => ({ item_code: r[c.code], description: r[c.text], unit: r[c.unit], quantity: num(r[c.qty], 0), unit_rate: num(r[c.rate], -1), gst_rate: num(r[c.gst], -1), cost_code: r[c.cost] })));
+  body.forEach((r, i) => { const x = r[c.cost]; if (/^\d+\.\d+\.\d+$/.test(x || '') && !codes.some((k) => k.code === x)) errors.push({ row: i + 1, field: 'cost_code', message: `Cost code ${x} does not exist. Add it under Cost codes first` }); });
+  return { valid, errors };
+}
+/** One request, so either every row is saved or none is. */
+export async function saveBoqRows(projectId: string, versionId: string, rows: BoqImportRow[], codes: { id: string; code: string }[]) {
+  const { error } = await supabase.from('boq_items').insert(rows.map((v) => { const a = computeLineAmounts(v.quantity, v.unit_rate, v.gst_rate); return { project_id: projectId, boq_version_id: versionId, cost_code_id: codes.find((c) => c.code === v.cost_code)!.id, item_code: v.item_code, description: v.description, unit: v.unit, quantity: v.quantity, unit_rate: v.unit_rate, gst_rate: v.gst_rate, gst_amount: a.gstAmount, total_amount: a.totalAmount, currency: 'INR' }; }));
   if (error) throw error;
+}
 
-  const byCostCode = new Map<string, number>();
-  for (const item of items || []) {
-    const prev = byCostCode.get(item.cost_code_id) || 0;
-    byCostCode.set(item.cost_code_id, prev + Number(item.total_amount || 0));
-  }
-
-  const rows = Array.from(byCostCode.entries()).map(([cost_code_id, budget_amount]) => ({
-    project_id: projectId,
-    boq_version_id: boqVersionId,
-    cost_code_id,
-    budget_amount: Math.round(budget_amount * 100) / 100,
-    currency: 'INR',
-  }));
-
-  if (rows.length === 0) return [];
-  const { data: inserted, error: upsertErr } = await supabase
-    .from('budget_lines')
-    .upsert(rows, { onConflict: 'project_id,cost_code_id' })
-    .select();
-
-  if (upsertErr) throw upsertErr;
-  return inserted || [];
+export async function deriveBudgetFromBoq(projectId: string, boqVersionId: string) {
+  const { error } = await supabase.rpc('derive_budget', { p_project: projectId, p_version: boqVersionId });
+  if (error) throw error;
+  const { data, error: readErr } = await supabase.from('budget_lines').select('*').eq('project_id', projectId);
+  if (readErr) throw readErr;
+  return data || [];
 }

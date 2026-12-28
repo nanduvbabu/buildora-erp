@@ -180,6 +180,8 @@ export class LocalQueryBuilder {
   private orderRules: OrderRule[] = [];
   private limitCount: number | null = null;
   private isSingle = false;
+  private isMaybe = false;
+  private skipCount = 0;
   private upsertOptions: { onConflict?: string } = {};
 
   constructor(db: LocalDatabase, tableName: string) {
@@ -281,6 +283,18 @@ export class LocalQueryBuilder {
 
   public single(): this {
     this.isSingle = true;
+    return this;
+  }
+
+  public maybeSingle(): this {
+    this.isSingle = true;
+    this.isMaybe = true;
+    return this;
+  }
+
+  public range(from: number, to: number): this {
+    this.skipCount = from;
+    this.limitCount = to - from + 1;
     return this;
   }
 
@@ -513,12 +527,13 @@ export class LocalQueryBuilder {
 
     // Apply limit
     if (this.limitCount !== null) {
-      filtered = filtered.slice(0, this.limitCount);
+      filtered = filtered.slice(this.skipCount, this.skipCount + this.limitCount);
     }
 
     const processed = filtered.map((row) => this.attachRelations(row));
 
     if (this.isSingle) {
+      if (this.isMaybe && processed.length === 0) return { data: null, error: null };
       if (processed.length === 0 || processed.length > 1) {
         return { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned', code: 'PGRST116' } };
       }
@@ -584,6 +599,10 @@ export class LocalAuth {
     }
 
     return { data: { user: userByEmail, session: { access_token: 'local-jwt-token' } }, error: null };
+  }
+
+  public async getSession(): Promise<{ data: any; error: any }> {
+    return { data: { session: { access_token: 'local-jwt-token', user: { id: 'test-user-id' } } }, error: null };
   }
 
   public async signOut(): Promise<{ error: any }> {

@@ -1,24 +1,11 @@
-.mainWrapper {
-  margin-left: var(--sidebar-width);
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-  transition: margin-left var(--transition-normal);
-}
-
-.mainContent {
-  padding: var(--space-6) var(--space-8);
-  flex: 1;
-  max-width: 1480px;
-  width: 100%;
-  margin: 0 auto;
-}
-
-@media (max-width: 768px) {
-  .mainWrapper {
-    margin-left: 0;
-  }
-  .mainContent {
-    padding: var(--space-4);
-  }
-}
+/* Sidebar, top bar and footer stay still. Only the page between them moves, inside its own frame. */
+.mainWrapper { margin-left: calc(var(--sidebar-width) + var(--edge)); height: 100vh; height: 100dvh; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: var(--edge); transition: margin-left var(--transition-normal); }
+.wide { margin-left: 0; }
+.mainContent { flex: 1; min-height: 0; min-width: 0; overflow: hidden auto; border: 1px solid var(--border-light); border-radius: 18px; background: var(--inside); }
+.inside { width: 100%; max-width: 1560px; min-width: 0; margin: 0 auto; padding: 20px 22px 26px; }
+.footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 18px; padding: 9px 18px; border: 1px solid var(--border-light); border-radius: 12px; background: var(--foot); font-size: .8rem; color: var(--text-secondary); } .footer b { color: var(--text-primary); }
+.splash { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 16px; color: var(--text-secondary); }
+.login { min-height: 100vh; display: flex; flex-direction: column; padding: 0; }
+.skip { position: fixed; left: 12px; top: -60px; z-index: 2000; padding: 10px 16px; border-radius: 8px; background: var(--accent-primary); color: var(--accent-ink); font-weight: 600; } .skip:focus { top: 12px; }
+@media (max-width: 960px) { .mainWrapper { margin-left: 0; padding: 8px; gap: 8px; } .mainContent { border-radius: 14px; } .inside { padding: 14px 12px 20px; } .footer { justify-content: center; padding: 6px 12px; font-size: .74rem; border-radius: 10px; } }
+@media print { .mainWrapper { margin: 0; padding: 0; height: auto; display: block; } .mainContent { overflow: visible; border: 0; background: none; } .inside { max-width: none; padding: 0; } }

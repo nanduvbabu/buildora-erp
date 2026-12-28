@@ -1,375 +1,105 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { Card } from '@/components/Card';
-import { Table } from '@/components/Table';
-import { useAuth } from '@/lib/context/AuthContext';
+import { useEffect, useRef, useState } from 'react';
+import { Download, Plus, Upload } from 'lucide-react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { computeLineAmounts, deriveBudgetFromBoq, readBoqRows, saveBoqRows, type BoqImportError } from '@/lib/services/boqService';
+import { csvNumber, parseCsv } from '@/lib/utils/csvParse';
+import { exportToCSV } from '@/lib/utils/csvExport';
+import { saveFile } from '@/lib/utils/print';
 import { supabase } from '@/lib/supabase/client';
-import { validateBoqImportRows, computeLineAmounts, deriveBudgetFromBoq, BoqImportError } from '@/lib/services/boqService';
-import { canViewRatesForRole } from '@/lib/services/costControlService';
-import { formatINR } from '@/lib/utils/currency';
-import styles from '../employees/page.module.css';
+import { askConfirm, askText, notify, showError } from '@/lib/ui/dialogs';
+import { insertRow, updateRow, useRows, type Row } from '@/features/data';
+import { DataTable, Drawer, Field, Kpis, Note, rupees, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
 
-interface ProjectOption {
-  id: string;
-  name: string;
-}
-
-interface BoqVersion {
-  id: string;
-  version_no: number;
-  title: string;
-  status: string;
-}
-
-interface CostCodeOption {
-  id: string;
-  code: string;
-  name: string;
-}
-
-interface BoqItemRow {
-  id: string;
-  item_code: string;
-  description: string;
-  unit: string;
-  quantity: number;
-  unit_rate: number | null;
-  gst_rate: number;
-  total_amount: number | null;
-}
+const num = (v: unknown) => Number(v || 0);
+const NEXT: Record<string, [string, string][]> = { draft: [['submitted', 'Send for approval']], submitted: [['approved', 'Approve'], ['draft', 'Return to draft']], approved: [['posted', 'Post as final']] };
+const SAMPLE = 'item_code,description,unit,quantity,unit_rate,gst_rate,cost_code\n1.1,"Excavation in soil, up to 3 m",cum,1200,220,18,01.01.002\n1.2,RCC M25 in footings,cum,340,7800,18,01.02.002\n';
+const blank = () => ({ item_code: '', description: '', unit: 'cum', quantity: '', unit_rate: '', gst_rate: '18', cost_code_id: '' });
 
 export default function BoqPage() {
-  const { user } = useAuth();
-  const canViewRates = canViewRatesForRole(user?.role);
-  const [projects, setProjects] = useState<ProjectOption[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [versions, setVersions] = useState<BoqVersion[]>([]);
-  const [selectedVersionId, setSelectedVersionId] = useState('');
-  const [costCodes, setCostCodes] = useState<CostCodeOption[]>([]);
-  const [items, setItems] = useState<BoqItemRow[]>([]);
-  const [importErrors, setImportErrors] = useState<BoqImportError[]>([]);
-  const [statusMsg, setStatusMsg] = useState('');
+  const me = useMe();
+  const projects = useRows({ table: 'projects', select: 'id, name', order: 'name', asc: true });
+  const [picked, setPicked] = useState(''); const projectId = picked || projects.rows[0]?.id || '';
+  const codes = useRows({ table: 'cost_codes', select: 'id, code, name, is_active', order: 'code', asc: true });
+  const versions = useRows({ table: 'boq_versions', eq: { project_id: projectId }, order: 'version_no', skip: !projectId });
+  const [pickedVersion, setPickedVersion] = useState('');
+  const version = versions.rows.find((v) => v.id === pickedVersion) || versions.rows[0];
+  const items = useRows({ table: 'boq_items', eq: { boq_version_id: version?.id }, order: 'item_code', asc: true, skip: !version });
+  const [edit, setEdit] = useState<(ReturnType<typeof blank> & { id?: string }) | null>(null);
+  const [errors, setErrors] = useState<BoqImportError[]>([]);
+  const [busy, setBusy] = useState(false); const file = useRef<HTMLInputElement>(null);
+  const draft = version?.status === 'draft' && me.write; const code = (id: unknown) => codes.rows.find((c) => c.id === id);
+  useEffect(() => { queueMicrotask(() => setErrors([])); }, [projectId, version?.id]);
 
-  // New BOQ Version
-  const [newVersionTitle, setNewVersionTitle] = useState('');
+  const value = items.rows.reduce((a, r) => a + num(r.quantity) * num(r.unit_rate), 0); const gst = items.rows.reduce((a, r) => a + num(r.gst_amount), 0);
+  const run = async (what: string, job: () => Promise<unknown>) => { if (busy) return; setBusy(true); try { await job(); } catch (e) { showError(e, what); } finally { setBusy(false); } };
 
-  // New BOQ Item
-  const [itemForm, setItemForm] = useState({
-    item_code: '',
-    description: '',
-    unit: 'cum',
-    quantity: '',
-    unit_rate: '',
-    gst_rate: '18',
-    cost_code_id: '',
-  });
-
-  useEffect(() => {
-    supabase.from('projects').select('id, name').then(({ data }) => {
-      const list = (data || []) as ProjectOption[];
-      setProjects(list);
-      if (list.length > 0) setSelectedProjectId(list[0].id);
+  const newVersion = async (copy: boolean) => {
+    const no = Math.max(0, ...versions.rows.map((v) => num(v.version_no))) + 1;
+    const title = await askText(copy ? `Revise from version ${version.version_no}` : 'New BOQ version', { label: 'Name', min: 2, action: 'Create', hint: copy ? 'All items are copied, so you can change only what is different.' : 'For example: Tender BOQ' }); if (!title) return;
+    await run('The version was not created', async () => {
+      const made = await insertRow('boq_versions', { project_id: projectId, version_no: no, title: title.trim(), status: 'draft' });
+      if (copy && items.rows.length) { const { error } = await supabase.from('boq_items').insert(items.rows.map((r) => Object.fromEntries(['cost_code_id', 'item_code', 'description', 'unit', 'quantity', 'unit_rate', 'gst_rate', 'gst_amount', 'total_amount', 'currency'].map((k) => [k, r[k]]).concat([['project_id', projectId], ['boq_version_id', made.id]])))); if (error) throw error; }
+      setPickedVersion(made.id); await versions.reload(); notify(`Version ${no} created`);
     });
-    supabase.from('cost_codes').select('id, code, name').eq('is_active', true).then(({ data }) => {
-      const list = (data || []) as CostCodeOption[];
-      setCostCodes(list);
-      if (list.length > 0) setItemForm((f) => ({ ...f, cost_code_id: list[0].id }));
+  };
+  const saveItem = async (another: boolean) => {
+    if (!edit) return; const bad = !edit.item_code.trim() ? 'Enter the item number' : !edit.description.trim() ? 'Describe the work' : !edit.unit.trim() ? 'Enter the unit' : !(num(edit.quantity) > 0) ? 'The quantity must be more than zero' : num(edit.unit_rate) < 0 ? 'The rate cannot be negative' : !edit.cost_code_id ? 'Choose a cost code' : ''; if (bad) return notify(bad, 'bad');
+    const { gstAmount, totalAmount } = computeLineAmounts(num(edit.quantity), num(edit.unit_rate), num(edit.gst_rate)); const row = { cost_code_id: edit.cost_code_id, item_code: edit.item_code.trim(), description: edit.description.trim(), unit: edit.unit.trim(), quantity: num(edit.quantity), unit_rate: num(edit.unit_rate), gst_rate: num(edit.gst_rate), gst_amount: gstAmount, total_amount: totalAmount };
+    await run('The item was not saved', async () => { if (edit.id) await updateRow('boq_items', edit.id, row); else await insertRow('boq_items', { ...row, project_id: projectId, boq_version_id: version.id, currency: 'INR' }); await items.reload(); notify(`Item ${row.item_code} saved`); setEdit(another ? { ...blank(), cost_code_id: edit.cost_code_id, unit: edit.unit, gst_rate: edit.gst_rate } : null); });
+  };
+  const removeItem = async () => { if (!edit?.id || !(await askConfirm(`Delete item ${edit.item_code}?`, { action: 'Delete', danger: true }))) return; await run('The item was not deleted', async () => { const { error } = await supabase.from('boq_items').delete().eq('id', edit.id); if (error) throw error; setEdit(null); await items.reload(); }); };
+
+  const handleCsvUpload = async (f?: File) => {
+    if (!f || !version) return; if (file.current) file.current.value = '';
+    await run('The file was not imported', async () => {
+      const known = codes.rows as unknown as { id: string; code: string }[]; const { valid, errors: bad } = readBoqRows(parseCsv(await f.text()), known);
+      setErrors(bad); if (bad.length) { notify('Nothing was imported', 'bad', `${bad.length} problem${bad.length > 1 ? 's' : ''} to fix. See the list on the page.`); return; }
+      await saveBoqRows(projectId, version.id, valid, known); await items.reload(); notify(`${valid.length} items imported`);
     });
-  }, []);
-
-  const loadVersionsAndItems = useCallback(async (projectId: string, preferredVersionId?: string) => {
-    if (!projectId) return;
-    const { data: vData, error: vErr } = await supabase
-      .from('boq_versions')
-      .select('id, version_no, title, status')
-      .eq('project_id', projectId)
-      .order('version_no', { ascending: false });
-    if (vErr) {
-      setStatusMsg(`Error loading BOQ versions: ${vErr.message}`);
-      setVersions([]);
-      setSelectedVersionId('');
-      setItems([]);
-      return;
-    }
-    const vList = (vData || []) as BoqVersion[];
-    setVersions(vList);
-    const activeVer =
-      (preferredVersionId && vList.some((v) => v.id === preferredVersionId)
-        ? preferredVersionId
-        : vList[0]?.id) || '';
-    setSelectedVersionId(activeVer);
-    if (!activeVer) {
-      setItems([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (selectedProjectId) loadVersionsAndItems(selectedProjectId);
-  }, [selectedProjectId, loadVersionsAndItems]);
-
-  useEffect(() => {
-    if (!selectedProjectId || !selectedVersionId) return;
-    supabase
-      .from('boq_items')
-      .select('id, item_code, description, unit, quantity, unit_rate, gst_rate, total_amount')
-      .eq('project_id', selectedProjectId)
-      .eq('boq_version_id', selectedVersionId)
-      .then(({ data, error }) => {
-        if (error) setStatusMsg(`Error loading BOQ items: ${error.message}`);
-        setItems((data || []) as BoqItemRow[]);
-      });
-  }, [selectedProjectId, selectedVersionId]);
-
-  const handleCreateVersion = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedProjectId || !newVersionTitle.trim()) return;
-    const { data: authData } = await supabase.auth.getUser();
-    const nextNo = versions.length > 0 ? Math.max(...versions.map((v) => v.version_no)) + 1 : 1;
-    const { data: created, error } = await supabase
-      .from('boq_versions')
-      .insert({
-        project_id: selectedProjectId,
-        version_no: nextNo,
-        title: newVersionTitle.trim(),
-        status: 'draft',
-        created_by: authData.user?.id || null,
-      })
-      .select('id')
-      .single();
-    if (error) {
-      setStatusMsg(`Error creating BOQ version: ${error.message}`);
-      return;
-    }
-    setNewVersionTitle('');
-    setStatusMsg(`Created BOQ v${nextNo}.`);
-    await loadVersionsAndItems(selectedProjectId, created?.id);
   };
+  const handleDeriveBudget = async () => { if (!version || !(await askConfirm('Use this BOQ as the project budget?', { action: 'Set budget', body: 'The current budget lines are replaced with these amounts before GST, by cost code.' }))) return; await run('The budget was not set', async () => { const lines = await deriveBudgetFromBoq(projectId, version.id); notify(`Budget set from version ${version.version_no}`, 'good', `${lines.length} cost codes`); }); };
+  const move = (next: string, label: string) => run(`Could not ${label.toLowerCase()}`, async () => { await updateRow('boq_versions', version.id, { status: next }, { status: version.status }); await versions.reload(); notify(`${label}: done`); });
 
-  const handleAddItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedProjectId || !selectedVersionId || !itemForm.cost_code_id) {
-      setStatusMsg('Select a project, BOQ version, and cost code first.');
-      return;
-    }
-    const qty = Number(itemForm.quantity);
-    const rate = Number(itemForm.unit_rate);
-    const gst = Number(itemForm.gst_rate);
-    const { gstAmount, totalAmount } = computeLineAmounts(qty, rate, gst);
-
-    const { error } = await supabase.from('boq_items').insert({
-      project_id: selectedProjectId,
-      boq_version_id: selectedVersionId,
-      cost_code_id: itemForm.cost_code_id,
-      item_code: itemForm.item_code.trim(),
-      description: itemForm.description.trim(),
-      unit: itemForm.unit.trim(),
-      quantity: qty,
-      unit_rate: rate,
-      gst_rate: gst,
-      gst_amount: gstAmount,
-      total_amount: totalAmount,
-      currency: 'INR',
-    });
-    if (error) {
-      setStatusMsg(`Error adding BOQ item: ${error.message}`);
-      return;
-    }
-    setItemForm((f) => ({ ...f, item_code: '', description: '', quantity: '', unit_rate: '' }));
-    setStatusMsg('BOQ item added.');
-    await loadVersionsAndItems(selectedProjectId);
-  };
-
-  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedProjectId) return;
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter(Boolean).slice(1);
-    const parsed = lines.map((line) => {
-      const [item_code, description, unit, qty, rate, gst, cost_code] = line.split(',');
-      return {
-        item_code,
-        description,
-        unit,
-        quantity: Number(qty),
-        unit_rate: Number(rate),
-        gst_rate: Number(gst),
-        cost_code,
-      };
-    });
-    const { valid, errors } = validateBoqImportRows(parsed);
-    setImportErrors(errors);
-    setStatusMsg(
-      valid.length > 0
-        ? `Validated ${valid.length} BOQ rows (${errors.length} errors).`
-        : `Import failed: ${errors.length} validation errors.`
-    );
-  };
-
-  const handleDeriveBudget = async () => {
-    if (!selectedProjectId || !selectedVersionId) {
-      setStatusMsg('No BOQ version selected.');
-      return;
-    }
-    await deriveBudgetFromBoq(selectedProjectId, selectedVersionId);
-    setStatusMsg('Budget baseline derived from selected BOQ version.');
-  };
-
-  const cols = [
-    { header: 'Item Code', accessor: 'item_code' },
-    { header: 'Description', accessor: 'description' },
-    { header: 'Unit', accessor: 'unit' },
-    { header: 'Qty', accessor: 'quantity' },
-    ...(canViewRates
-      ? [
-          { header: 'Rate (INR)', accessor: 'unit_rate' },
-          { header: 'GST %', accessor: 'gst_rate' },
-          { header: 'Total (INR)', accessor: 'total_amount' },
-        ]
-      : []),
-  ];
-
-  const displayData = items.map((r) => {
-    const { totalAmount } = computeLineAmounts(r.quantity, r.unit_rate || 0, r.gst_rate || 0);
-    return {
-      ...r,
-      unit_rate: canViewRates ? formatINR(r.unit_rate) : '—',
-      total_amount: canViewRates ? formatINR(r.total_amount ?? totalAmount) : '—',
-    };
-  });
-
+  const error = projects.error || versions.error || items.error || codes.error;
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1>BOQ Preparation</h1>
-          <p className={styles.subtitle}>Create BOQ versions, add items in INR + GST, import CSV, and derive budget.</p>
+    <div className={s.page}>
+      <PageHeader group="Projects" title="Bill of quantities" help="Price the work by item, keep each revision, and turn the final version into the project budget." actions={<select className={`${s.input} ${s.auto}`} aria-label="Project" value={projectId} onChange={(e) => { setPicked(e.target.value); setPickedVersion(''); }}>{projects.rows.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>} />
+      {error && <Note tone="bad">{error}</Note>}
+      {version && <Kpis items={[{ label: 'Items', value: items.rows.length }, { label: 'Value before GST', value, money: true }, { label: 'GST', value: gst, money: true }, { label: 'BOQ total', value: value + gst, money: true }]} />}
+      <div className={s.bar}>
+        <div className={s.group}>
+          {version && <select className={`${s.input} ${s.auto}`} aria-label="BOQ version" value={version.id} onChange={(e) => setPickedVersion(e.target.value)}>{versions.rows.map((v) => <option key={v.id} value={v.id}>Version {v.version_no}: {v.title}</option>)}</select>}
+          {version && <StatusBadge status={version.status} />}
+          {me.write && projectId && <button type="button" className={s.btn} disabled={busy} onClick={() => void newVersion(!!version)}>{version ? 'Revise' : 'Create the first version'}</button>}
+          {version && me.write && (NEXT[version.status] || []).filter(([k]) => !(k === 'approved' && version.created_by === me.authId)).map(([k, l]) => <button key={k} type="button" className={s.btn} disabled={busy || !items.rows.length} onClick={() => void move(k, l)}>{l}</button>)}
         </div>
-        <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <select
-            className={styles.selectInput}
-            value={selectedProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-          <select
-            className={styles.selectInput}
-            value={selectedVersionId}
-            onChange={(e) => setSelectedVersionId(e.target.value)}
-          >
-            {versions.length === 0 && <option value="">No BOQ versions</option>}
-            {versions.map((v) => (
-              <option key={v.id} value={v.id}>v{v.version_no} - {v.title} ({v.status})</option>
-            ))}
-          </select>
-          <label className={styles.primaryButton} style={{ cursor: 'pointer' }}>
-            Import CSV
-            <input type="file" accept=".csv" onChange={handleCsvUpload} style={{ display: 'none' }} />
-          </label>
-          <button className={styles.primaryButton} onClick={handleDeriveBudget}>
-            Derive Budget
-          </button>
-        </div>
-      </header>
-
-      {statusMsg && <p style={{ marginBottom: '12px', color: 'var(--text-secondary)' }}>{statusMsg}</p>}
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px', marginBottom: '20px' }}>
-        <Card title="1. New BOQ Version">
-          <form onSubmit={handleCreateVersion} style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
-            <input
-              className={styles.searchInput}
-              placeholder="e.g. Tender BOQ Rev 1"
-              value={newVersionTitle}
-              onChange={(e) => setNewVersionTitle(e.target.value)}
-              required
-            />
-            <button type="submit" className={styles.primaryButton}>Create</button>
-          </form>
-        </Card>
-
-        <Card title="2. Add BOQ Item (INR)">
-          <form onSubmit={handleAddItem} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginTop: '14px' }}>
-            <input
-              className={styles.searchInput}
-              placeholder="Item Code"
-              value={itemForm.item_code}
-              onChange={(e) => setItemForm({ ...itemForm, item_code: e.target.value })}
-              required
-            />
-            <input
-              className={styles.searchInput}
-              placeholder="Description"
-              value={itemForm.description}
-              onChange={(e) => setItemForm({ ...itemForm, description: e.target.value })}
-              required
-            />
-            <input
-              className={styles.searchInput}
-              placeholder="Unit (cum/sqft/nos)"
-              value={itemForm.unit}
-              onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })}
-              required
-            />
-            <select
-              className={styles.selectInput}
-              value={itemForm.cost_code_id}
-              onChange={(e) => setItemForm({ ...itemForm, cost_code_id: e.target.value })}
-              required
-            >
-              {costCodes.length === 0 && <option value="">No cost codes</option>}
-              {costCodes.map((cc) => (
-                <option key={cc.id} value={cc.id}>{cc.code} - {cc.name}</option>
-              ))}
-            </select>
-            <input
-              className={styles.searchInput}
-              type="number"
-              step="0.001"
-              placeholder="Quantity"
-              value={itemForm.quantity}
-              onChange={(e) => setItemForm({ ...itemForm, quantity: e.target.value })}
-              required
-            />
-            <input
-              className={styles.searchInput}
-              type="number"
-              step="0.01"
-              placeholder="Rate (INR)"
-              value={itemForm.unit_rate}
-              onChange={(e) => setItemForm({ ...itemForm, unit_rate: e.target.value })}
-              required
-            />
-            <input
-              className={styles.searchInput}
-              type="number"
-              step="0.01"
-              placeholder="GST %"
-              value={itemForm.gst_rate}
-              onChange={(e) => setItemForm({ ...itemForm, gst_rate: e.target.value })}
-              required
-            />
-            <button type="submit" className={styles.primaryButton}>+ Add Item</button>
-          </form>
-        </Card>
+        {version && <div className={s.group}>
+          {me.money && <button type="button" className={s.btn} disabled={!items.rows.length} onClick={() => exportToCSV(`BOQ_v${version.version_no}`, ['item_code', 'description', 'unit', 'quantity', 'unit_rate', 'gst_rate', 'cost_code'], items.rows.map((r) => [r.item_code, r.description, r.unit, num(r.quantity), num(r.unit_rate), num(r.gst_rate), code(r.cost_code_id)?.code || '']))}><Download size={15} aria-hidden /> Export</button>}
+          {me.money && me.write && <button type="button" className={s.btn} disabled={busy || !items.rows.length} onClick={() => void handleDeriveBudget()}>Set as budget</button>}
+          {draft && <><button type="button" className={s.btn} disabled={busy} onClick={() => file.current?.click()}><Upload size={15} aria-hidden /> Import CSV</button><input ref={file} type="file" accept=".csv,text/csv" hidden aria-label="BOQ file" onChange={(e) => void handleCsvUpload(e.target.files?.[0])} /><button type="button" className={`${s.btn} ${s.main}`} onClick={() => setEdit(blank())}><Plus size={16} aria-hidden /> Add item</button></>}
+        </div>}
       </div>
-
-      {importErrors.length > 0 && (
-        <Card title={`Import Validation Errors (${importErrors.length})`}>
-          <ul style={{ paddingLeft: '20px', color: '#f87171' }}>
-            {importErrors.map((err, i) => (
-              <li key={i}>Row {err.row} ({err.field}): {err.message}</li>
-            ))}
-          </ul>
-        </Card>
+      {errors.length > 0 && <Note tone="bad"><b>Fix these rows in the file and import it again.</b><ul>{errors.slice(0, 30).map((e, i) => <li key={i}>Row {e.row}: {e.message}</li>)}</ul>{errors.length > 30 && <p>and {errors.length - 30} more</p>}</Note>}
+      {draft && !items.rows.length && !items.loading && <Note>Add items one by one, or import a spreadsheet saved as CSV. <button type="button" className={s.link} onClick={() => saveFile('boq_sample.csv', SAMPLE, 'text/csv')}>Download a sample file</button></Note>}
+      {projects.loading || versions.loading || items.loading ? <p className={s.muted} role="status">Loading…</p> : <DataTable label="BOQ items" rows={items.rows} onOpen={draft ? (r) => setEdit({ id: r.id, item_code: r.item_code, description: r.description, unit: r.unit, quantity: String(num(r.quantity)), unit_rate: String(num(r.unit_rate)), gst_rate: String(num(r.gst_rate)), cost_code_id: r.cost_code_id }) : undefined} empty={!projectId ? 'You are not on any project yet.' : version ? 'No items here.' : 'This project has no BOQ yet.'} cols={[{ label: 'Item', cell: (r) => r.item_code }, { label: 'Description', cell: (r) => r.description }, { label: 'Cost code', cell: (r) => code(r.cost_code_id)?.code || '–' }, { label: 'Quantity', right: true, cell: (r) => num(r.quantity).toLocaleString('en-IN') }, { label: 'Unit', cell: (r) => r.unit }, ...(me.money ? [{ label: 'Rate', right: true, cell: (r: Row) => rupees(r.unit_rate, 2) }, { label: 'GST', right: true, cell: (r: Row) => `${num(r.gst_rate)}%` }, { label: 'Total with GST', right: true, cell: (r: Row) => <b>{rupees(r.total_amount)}</b> }] : [])]} />}
+      {edit && (
+        <Drawer title={edit.id ? `Item ${edit.item_code}` : 'Add item'} onClose={() => setEdit(null)} footer={<>{edit.id ? <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void removeItem()}>Delete</button> : <button type="button" className={s.btn} disabled={busy} onClick={() => void saveItem(true)}>Save and add another</button>}<button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void saveItem(false)}>Save item</button></>}>
+          <div className={s.form}>
+            <Field label="Item number"><input value={edit.item_code} onChange={(e) => setEdit({ ...edit, item_code: e.target.value })} /></Field>
+            <Field label="Cost code"><select value={edit.cost_code_id} onChange={(e) => setEdit({ ...edit, cost_code_id: e.target.value })}><option value="">Choose a cost code</option>{codes.rows.filter((c) => c.is_active || c.id === edit.cost_code_id).map((c) => <option key={c.id} value={c.id}>{c.code} {c.name}</option>)}</select></Field>
+            <Field label="Description of work" wide><textarea value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} /></Field>
+            <Field label="Quantity"><input type="number" min="0" step="any" inputMode="decimal" value={edit.quantity} onChange={(e) => setEdit({ ...edit, quantity: e.target.value })} /></Field>
+            <Field label="Unit"><input value={edit.unit} onChange={(e) => setEdit({ ...edit, unit: e.target.value })} /></Field>
+            <Field label="Rate (₹)"><input type="number" min="0" step="0.01" inputMode="decimal" value={edit.unit_rate} onChange={(e) => setEdit({ ...edit, unit_rate: e.target.value })} /></Field>
+            <Field label="GST %"><input type="number" min="0" max="28" step="0.01" value={edit.gst_rate} onChange={(e) => setEdit({ ...edit, gst_rate: e.target.value })} /></Field>
+          </div>
+          <p className={s.muted}>Total with GST: <b>{rupees(computeLineAmounts(num(edit.quantity), num(edit.unit_rate), num(edit.gst_rate)).totalAmount, 2)}</b></p>
+        </Drawer>
       )}
-
-      <Card title="BOQ Items">
-        <Table columns={cols} data={displayData} />
-      </Card>
     </div>
   );
 }

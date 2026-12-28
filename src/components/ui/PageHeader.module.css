@@ -1,46 +1,8 @@
-.header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-  margin-bottom: var(--space-6);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.titleGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.eyebrow {
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--accent-primary);
-}
-
-.title {
-  font-size: 1.55rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
-  margin: 0;
-  line-height: 1.2;
-}
-
-.subtitle {
-  font-size: 0.875rem;
-  color: var(--text-secondary);
-  margin: 0;
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-}
+.header { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; min-height: 52px; }
+.titleGroup { display: grid; gap: 3px; min-width: 0; }
+.path { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: .84rem; color: var(--text-secondary); } .path i { font-style: normal; color: var(--border-hover); } .path [aria-current] { font-weight: 600; color: var(--accent-text); }
+.titleRow { position: relative; display: flex; align-items: center; gap: 6px; }
+.title { margin: 0; font-size: 1.6rem; font-weight: 700; letter-spacing: -.025em; line-height: 1.2; color: var(--text-primary); overflow-wrap: anywhere; }
+.subtitle { margin: 0; font-size: .9rem; color: var(--text-secondary); }
+.actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 560px) { .title { font-size: 1.35rem; } .actions { width: 100%; } .actions > :is(button, a, select) { flex: 1; } }

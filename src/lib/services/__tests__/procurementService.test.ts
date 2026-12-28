@@ -1,4 +1,4 @@
-﻿import { updatePurchaseOrder, deletePurchaseOrder, PurchaseOrder } from '../resourceService';
+import { updatePurchaseOrder, deletePurchaseOrder, PurchaseOrder } from '../resourceService';
 import { supabase } from '@/lib/supabase/client';
 
 jest.mock('@/lib/supabase/client', () => ({
@@ -30,8 +30,7 @@ describe('Procurement Service (resourceService)', () => {
       const mockEq = jest.fn().mockReturnValue({ single: mockSingle });
       const mockSelect = jest.fn().mockReturnValue({ eq: mockEq });
 
-      const mockUpdateSingle = jest.fn().mockResolvedValue({ error: null });
-      const mockUpdateEq = jest.fn().mockReturnValue({ single: mockUpdateSingle });
+      const mockUpdateEq = jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue({ data: [{ id: '123' }], error: null }) });
       const mockUpdate = jest.fn().mockReturnValue({ eq: mockUpdateEq });
 
       (supabase.from as jest.Mock).mockImplementation((table) => {

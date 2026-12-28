@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { mustChange } from '@/lib/utils/errors';
 
 export interface Task {
   id?: string;
@@ -38,19 +39,15 @@ export async function createTask(task: Partial<Task>): Promise<Task> {
 }
 
 export async function updateTaskStatus(id: string, status: string): Promise<void> {
-  const updates: Record<string, unknown> = { status };
-  if (status === 'Completed') updates.completed_at = new Date().toISOString();
+  const updates: Record<string, unknown> = { status, completed_at: status === 'Completed' ? new Date().toISOString() : null };
   
-  const { error } = await supabase.from('tasks').update(updates).eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('tasks').update(updates).eq('id', id).select('id'));
 }
 
 export async function updateTask(id: string, updates: Partial<Task>): Promise<void> {
-  const { error } = await supabase.from('tasks').update(updates).eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('tasks').update(updates).eq('id', id).select('id'));
 }
 
 export async function deleteTask(id: string): Promise<void> {
-  const { error } = await supabase.from('tasks').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('tasks').delete().eq('id', id).select('id'));
 }

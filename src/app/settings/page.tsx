@@ -1,339 +1,48 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import styles from '../expenses/expenses.module.css';
+import { useEffect, useState } from 'react';
+import { PageHeader } from '@/components/ui/PageHeader';
 import { getCompanySettings, saveCompanySettings } from '@/lib/services/settingsService';
+import { friendlyError } from '@/lib/utils/errors';
+import { printHtml, printPage } from '@/lib/utils/print';
+import { notify } from '@/lib/ui/dialogs';
+import { Field, Note, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
 
-export default function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<'profile' | 'roles' | 'prefs'>('profile');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+const KEYS = ['company_name', 'registration_number', 'gstin', 'sac_code', 'phone', 'email', 'address', 'bank_details', 'support_email', 'support_phone', 'approval_admin_override'] as const;
+type Form = Record<(typeof KEYS)[number], string>;
+const empty = Object.fromEntries(KEYS.map((k) => [k, ''])) as Form;
 
-  const [form, setForm] = useState({
-    company_name: 'Sandune Construction LLC',
-    registration_number: 'CR-9382012',
-    address: '123 Business Bay, Dubai, UAE',
-    currency: 'INR',
-    date_format: 'DD/MM/YYYY',
-    timezone: 'UTC - Standard',
-    email_notifications: 'true',
-    in_app_alerts: 'true',
-  });
-
-  useEffect(() => {
-    async function loadSettings() {
-      try {
-        setLoading(true);
-        const data = await getCompanySettings();
-        setForm((prev) => ({
-          ...prev,
-          company_name: data.company_name ?? prev.company_name,
-          registration_number: data.registration_number ?? prev.registration_number,
-          address: data.address ?? prev.address,
-          currency: data.currency ?? prev.currency,
-          date_format: data.date_format ?? prev.date_format,
-          timezone: data.timezone ?? prev.timezone,
-          email_notifications: data.email_notifications ?? prev.email_notifications,
-          in_app_alerts: data.in_app_alerts ?? prev.in_app_alerts,
-        }));
-      } catch (err) {
-        console.error('Error loading settings:', err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadSettings();
-  }, []);
-
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setSaving(true);
-      setSaveSuccess(null);
-      await saveCompanySettings({
-        company_name: form.company_name,
-        registration_number: form.registration_number,
-        address: form.address,
-      });
-      setSaveSuccess('Company profile saved successfully!');
-      setTimeout(() => setSaveSuccess(null), 4000);
-    } catch (err: any) {
-      alert(err.message || 'Failed to save company profile.');
-    } finally {
-      setSaving(false);
-    }
+export default function CompanyProfilePage() {
+  const me = useMe(); const [v, setV] = useState<Form>(empty); const [saved, setSaved] = useState<Form>(empty); const [state, setState] = useState<'loading' | 'ready' | 'saving'>('loading'); const [error, setError] = useState('');
+  useEffect(() => { getCompanySettings().then((d) => { const f = Object.fromEntries(KEYS.map((k) => [k, d[k] || (k === 'sac_code' ? '9954' : k === 'approval_admin_override' ? 'on' : '')])) as Form; setV(f); setSaved(f); }).catch((e) => setError(friendlyError(e))).finally(() => setState('ready')); }, []);
+  const put = (k: keyof Form) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value }); const dirty = KEYS.some((k) => v[k] !== saved[k]);
+  const save = async () => {
+    const bad = !v.company_name.trim() ? 'Enter the company name' : v.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/i.test(v.gstin.trim()) ? 'The GSTIN does not look right. It has 15 characters.' : v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email.trim()) ? 'The email does not look right' : v.support_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.support_email.trim()) ? 'The support email does not look right' : v.support_phone && !/^[+\d][\d\s()-]{6,18}$/.test(v.support_phone.trim()) ? 'The support phone number does not look right' : ''; if (bad) { setError(bad); return; }
+    setState('saving'); setError(''); const body = Object.fromEntries(KEYS.map((k) => [k, k === 'gstin' ? v[k].trim().toUpperCase() : v[k].trim()])) as Form; try { await saveCompanySettings(body); setV(body); setSaved(body); window.dispatchEvent(new Event('buildora:settings')); notify('Company profile saved'); } catch (e) { setError(friendlyError(e)); } finally { setState('ready'); }
   };
-
-  const handleSavePrefs = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setSaving(true);
-      setSaveSuccess(null);
-      await saveCompanySettings({
-        currency: form.currency,
-        date_format: form.date_format,
-        timezone: form.timezone,
-        email_notifications: form.email_notifications,
-        in_app_alerts: form.in_app_alerts,
-      });
-      setSaveSuccess('System preferences saved successfully!');
-      setTimeout(() => setSaveSuccess(null), 4000);
-    } catch (err: any) {
-      alert(err.message || 'Failed to save system preferences.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
+  if (!me.admin) return <div className={s.page}><PageHeader group="Administration" title="Company profile" /><Note>Only administrators can change the company profile.</Note></div>;
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Company Settings</h1>
-          <p className={styles.subtitle}>Configure ERP preferences, roles, and company details.</p>
-        </div>
-      </header>
-
-      {saveSuccess && (
-        <div
-          style={{
-            padding: '12px 16px',
-            backgroundColor: 'rgba(16, 185, 129, 0.15)',
-            border: '1px solid #10b981',
-            borderRadius: '8px',
-            color: '#10b981',
-            marginBottom: '1.5rem',
-            fontSize: '0.9rem',
-          }}
-        >
-          ✓ {saveSuccess}
-        </div>
-      )}
-
-      <div style={{ display: 'flex', gap: '1rem', marginBottom: '2rem' }}>
-        <button
-          type="button"
-          onClick={() => setActiveTab('profile')}
-          className={styles.actionSelect}
-          style={{
-            background: activeTab === 'profile' ? 'rgba(99,102,241,0.2)' : '',
-            color: activeTab === 'profile' ? '#fff' : '',
-          }}
-        >
-          Company Profile
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('roles')}
-          className={styles.actionSelect}
-          style={{
-            background: activeTab === 'roles' ? 'rgba(99,102,241,0.2)' : '',
-            color: activeTab === 'roles' ? '#fff' : '',
-          }}
-        >
-          User Roles & Access
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('prefs')}
-          className={styles.actionSelect}
-          style={{
-            background: activeTab === 'prefs' ? 'rgba(99,102,241,0.2)' : '',
-            color: activeTab === 'prefs' ? '#fff' : '',
-          }}
-        >
-          System Preferences
-        </button>
-      </div>
-
-      <div className={styles.tableCard} style={{ padding: '2rem' }}>
-        {loading ? (
-          <div style={{ color: 'rgba(255,255,255,0.6)' }}>Loading settings...</div>
-        ) : (
-          <>
-            {activeTab === 'profile' && (
-              <form
-                onSubmit={handleSaveProfile}
-                style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', maxWidth: '600px' }}
-              >
-                <h3 style={{ margin: 0, color: '#f8fafc' }}>Company Information</h3>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Company Name</label>
-                  <input
-                    className={styles.fi}
-                    value={form.company_name}
-                    onChange={(e) => setForm({ ...form, company_name: e.target.value })}
-                    required
-                  />
-                </div>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Registration Number</label>
-                  <input
-                    className={styles.fi}
-                    value={form.registration_number}
-                    onChange={(e) => setForm({ ...form, registration_number: e.target.value })}
-                    required
-                  />
-                </div>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Headquarters Address</label>
-                  <textarea
-                    className={styles.fi}
-                    rows={3}
-                    value={form.address}
-                    onChange={(e) => setForm({ ...form, address: e.target.value })}
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className={styles.submitBtn}
-                  style={{ alignSelf: 'flex-start' }}
-                >
-                  {saving ? 'Saving...' : 'Save Changes'}
-                </button>
-              </form>
-            )}
-
-            {activeTab === 'roles' && (
-              <div>
-                <h3 style={{ margin: '0 0 1rem', color: '#f8fafc' }}>Role-Based Access Control (RBAC)</h3>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      <th>Role</th>
-                      <th>Permissions</th>
-                      <th>Users</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className={styles.boldCell}>Super Admin</td>
-                      <td className={styles.subCell}>Full Access to all modules</td>
-                      <td>1</td>
-                      <td>
-                        <button type="button" className={styles.actionSelect}>
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className={styles.boldCell}>HR Manager</td>
-                      <td className={styles.subCell}>Employees, Leave, Attendance, Payroll</td>
-                      <td>2</td>
-                      <td>
-                        <button type="button" className={styles.actionSelect}>
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className={styles.boldCell}>Project Manager</td>
-                      <td className={styles.subCell}>Projects, Tasks, Site Reports</td>
-                      <td>5</td>
-                      <td>
-                        <button type="button" className={styles.actionSelect}>
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className={styles.boldCell}>Safety Officer</td>
-                      <td className={styles.subCell}>Safety Logs only</td>
-                      <td>3</td>
-                      <td>
-                        <button type="button" className={styles.actionSelect}>
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {activeTab === 'prefs' && (
-              <form
-                onSubmit={handleSavePrefs}
-                style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', maxWidth: '600px' }}
-              >
-                <h3 style={{ margin: 0, color: '#f8fafc' }}>System Configuration</h3>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Default Currency</label>
-                  <select
-                    className={styles.fi}
-                    value={form.currency}
-                    onChange={(e) => setForm({ ...form, currency: e.target.value })}
-                  >
-                    <option value="INR">INR (₹)</option>
-                  <option value="OMR">OMR</option>
-                    <option value="USD ($)">USD ($)</option>
-                    <option value="AED (د.إ)">AED (د.إ)</option>
-                    <option value="EUR (€)">EUR (€)</option>
-                    <option value="GBP (£)">GBP (£)</option>
-                  </select>
-                </div>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Date Format</label>
-                  <select
-                    className={styles.fi}
-                    value={form.date_format}
-                    onChange={(e) => setForm({ ...form, date_format: e.target.value })}
-                  >
-                    <option value="DD/MM/YYYY">DD/MM/YYYY</option>
-                    <option value="MM/DD/YYYY">MM/DD/YYYY</option>
-                    <option value="YYYY-MM-DD">YYYY-MM-DD</option>
-                  </select>
-                </div>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Timezone</label>
-                  <select
-                    className={styles.fi}
-                    value={form.timezone}
-                    onChange={(e) => setForm({ ...form, timezone: e.target.value })}
-                  >
-                    <option value="UTC - Standard">UTC - Standard</option>
-                    <option value="Asia/Dubai (GST +4)">Asia/Dubai (GST +4)</option>
-                    <option value="Asia/Kolkata (IST +5:30)">Asia/Kolkata (IST +5:30)</option>
-                    <option value="America/New_York (EST -5)">America/New_York (EST -5)</option>
-                    <option value="Europe/London (GMT +0)">Europe/London (GMT +0)</option>
-                  </select>
-                </div>
-                <div className={styles.fg}>
-                  <label className={styles.fl}>Notifications</label>
-                  <label style={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.85rem', display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <input
-                      type="checkbox"
-                      checked={form.email_notifications === 'true'}
-                      onChange={(e) => setForm({ ...form, email_notifications: e.target.checked ? 'true' : 'false' })}
-                    />
-                    Enable Email Notifications
-                  </label>
-                  <label style={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.85rem', display: 'flex', gap: '8px', alignItems: 'center', marginTop: '6px' }}>
-                    <input
-                      type="checkbox"
-                      checked={form.in_app_alerts === 'true'}
-                      onChange={(e) => setForm({ ...form, in_app_alerts: e.target.checked ? 'true' : 'false' })}
-                    />
-                    Enable In-App Alerts
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className={styles.submitBtn}
-                  style={{ alignSelf: 'flex-start' }}
-                >
-                  {saving ? 'Saving...' : 'Save Preferences'}
-                </button>
-              </form>
-            )}
-          </>
-        )}
-      </div>
+    <div className={s.page}>
+      <PageHeader group="Administration" title="Company profile" help="Printed on your bills, orders and payslips." actions={<><button type="button" className={s.btn} onClick={() => printPage(printHtml(v, { kind: 'Sample page', number: 'SAMPLE-001', to: { label: 'Bill to', name: 'Client name', lines: ['Client address'] }, facts: [['Date', new Date().toLocaleDateString('en-IN')]], columns: [{ label: 'Description' }, { label: 'Amount (₹)', right: true }], rows: [['Sample line', '1,000.00']], totals: [['Total', '1,000.00']], words: 1000, notes: v.bank_details ? [`Bank: ${v.bank_details}`] : [] }))}>Print a sample</button><button type="button" className={`${s.btn} ${s.main}`} disabled={!dirty || state !== 'ready'} onClick={() => void save()}>{state === 'saving' ? 'Saving…' : 'Save changes'}</button></>} />
+      {error && <Note tone="bad">{error}</Note>}
+      {state === 'loading' ? <p className={s.muted} role="status">Loading…</p> : <>
+        {!saved.gstin && <Note tone="warn">Add your GSTIN before you print a tax invoice.</Note>}
+        <section className={s.panel}><h2 className={s.h3}>Company</h2><div className={s.form}>
+          <Field label="Company name" wide><input value={v.company_name} onChange={put('company_name')} /></Field>
+          <Field label="Registration number (CIN)"><input value={v.registration_number} onChange={put('registration_number')} /></Field>
+          <Field label="Phone"><input type="tel" value={v.phone} onChange={put('phone')} /></Field>
+          <Field label="Email"><input type="email" value={v.email} onChange={put('email')} /></Field>
+          <Field label="Address" wide><textarea value={v.address} onChange={put('address')} /></Field></div></section>
+        <section className={s.panel}><h2 className={s.h3}>Tax and bank</h2><div className={s.form}>
+          <Field label="GSTIN"><input value={v.gstin} onChange={put('gstin')} maxLength={15} style={{ textTransform: 'uppercase' }} /></Field>
+          <Field label="SAC code for your work" hint="9954 is construction services"><input value={v.sac_code} onChange={put('sac_code')} /></Field>
+          <Field label="Bank details for client payments" hint="Account name, number, IFSC and branch. Printed on client bills." wide><textarea value={v.bank_details} onChange={put('bank_details')} /></Field></div></section>
+        <section className={s.panel}><h2 className={s.h3}>Customer support</h2><div className={s.form}>
+          <Field label="Support email" hint="Shown to everyone at the bottom of the menu"><input type="email" value={v.support_email} onChange={put('support_email')} /></Field>
+          <Field label="Support phone"><input type="tel" value={v.support_phone} onChange={put('support_phone')} /></Field></div></section>
+        <section className={s.panel}><h2 className={s.h3}>Approvals</h2><Field label="When an administrator approves a document" hint="Nobody can ever approve a document they made themselves."><select value={v.approval_admin_override} onChange={put('approval_admin_override')}><option value="on">Their approval is enough</option><option value="off">The other approvers must still sign</option></select></Field></section>
+      </>}
     </div>
   );
 }

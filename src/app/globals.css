@@ -1,74 +1,40 @@
+/* Buildora design tokens. Every page takes its colours from here, so light and dark stay in step. */
 :root {
-  /* Buildora Premium Construction ERP — Architectural Dark Slate & Amber */
-  --bg-primary: #0b1120;
-  --bg-secondary: #111827;
-  --bg-elevated: #172033;
-  --bg-tertiary: rgba(17, 24, 39, 0.82);
-  --bg-hover: rgba(255, 255, 255, 0.04);
-  --bg-active: rgba(245, 158, 11, 0.12);
+  color-scheme: light;
+  --bg-primary: #dde7f6; --bg-secondary: #fcfdff; --bg-elevated: #eef4fd; --bg-tertiary: #fcfdff; --bg-hover: #e8f0fc; --bg-active: #e7effd; --field: #ffffff; --overlay: rgba(15, 29, 54, .46);
+  --text-primary: #131c2b; --text-secondary: #475367; --text-muted: #556074;
+  /* Blueprint blue: white text on fills, a deeper step where the accent is text. */
+  --accent-primary: #1d5bcc; --accent-hover: #184fb4; --accent-text: #1a50b4; --accent-soft: #e7effd; --accent-border: #b7cdf5; --accent-gradient: linear-gradient(135deg, #2468d8, #1d55c4); --accent-ink: #ffffff;
+  --status-success: #0b6b46; --status-success-bg: #e5f5ed; --status-success-border: #a9dcc4;
+  --status-warning: #855000; --status-warning-bg: #fdf2da; --status-warning-border: #ecd193;
+  --status-danger: #b3261e; --status-danger-bg: #fdeceb; --status-danger-border: #f1bbb8; --danger-solid: #b3261e;
+  --status-info: #1857a4; --status-info-bg: #e8f1fc; --status-info-border: #b4d0f0; --on-status: #ffffff;
+  --border-light: #cbd8ea; --border-subtle: #e2e9f4; --border-hover: #b3c0d3;
+  --shadow-glow: 0 24px 60px -18px rgba(20, 44, 92, .35); --shadow-card: 0 1px 2px rgba(20, 44, 92, .05), 0 8px 24px -16px rgba(20, 44, 92, .18); --shadow-accent: 0 6px 16px -8px rgba(29, 85, 196, .6);
+  /* Page wash, frame and brand bands */
+  --wash: radial-gradient(1100px 620px at 92% -10%, #c3d8fb 0, transparent 64%), radial-gradient(900px 620px at 4% 106%, #c3e6e6 0, transparent 62%), linear-gradient(180deg, #e2ebf8, #d6e2f3);
+  /* Each part of the screen has its own shade: sidebar, top bar, page, number cards, boxes, table heads, footer. */
+  --frame: linear-gradient(180deg, #eaf2ff, #dde8fa); --bar: linear-gradient(90deg, #f7faff, #e6effd); --inside: linear-gradient(180deg, #f1f5fc, #e9f0fa); --kpi: linear-gradient(145deg, #fcfdff, #e5effe); --card: linear-gradient(165deg, #ffffff, #f7faff); --thead: linear-gradient(180deg, #e9f1fd, #e2ecfb); --thead-end: #e2ecfb; --foot: linear-gradient(90deg, #e6effc, #f0f5fd); --cover: linear-gradient(115deg, #17428f 0%, #1f5fc9 52%, #1b7f95 100%); --logo-a: #0b1b2d; --logo-b: #0b1b2d;
+  /* Chart inks, checked for colour-blind readers on white */
+  --c1: #2a78d6; --c2: #e08700; --c3: #0f9d7a; --c4: #7a5cd0; --c-grid: #e6ecf5; --c-track: #e6edf8;
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-
-  /* Brand Accent — Construction Amber / Gold */
-  --accent-primary: #f59e0b;
-  --accent-hover: #d97706;
-  --accent-soft: rgba(245, 158, 11, 0.14);
-  --accent-border: rgba(245, 158, 11, 0.35);
-  --accent-gradient: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
-  --accent-ink: #0b1120;
-
-  /* Semantic Status Tokens */
-  --status-success: #10b981;
-  --status-success-bg: rgba(16, 185, 129, 0.12);
-  --status-success-border: rgba(16, 185, 129, 0.3);
-
-  --status-warning: #f59e0b;
-  --status-warning-bg: rgba(245, 158, 11, 0.12);
-  --status-warning-border: rgba(245, 158, 11, 0.3);
-
-  --status-danger: #ef4444;
-  --status-danger-bg: rgba(239, 68, 68, 0.12);
-  --status-danger-border: rgba(239, 68, 68, 0.3);
-
-  --status-info: #38bdf8;
-  --status-info-bg: rgba(56, 189, 248, 0.12);
-  --status-info-border: rgba(56, 189, 248, 0.3);
-
-  /* Borders & Elevation */
-  --border-light: rgba(148, 163, 184, 0.14);
-  --border-subtle: rgba(148, 163, 184, 0.08);
-  --border-hover: rgba(148, 163, 184, 0.28);
-
-  --shadow-glow: 0 8px 28px rgba(0, 0, 0, 0.38);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px -12px rgba(0, 0, 0, 0.45);
-  --shadow-accent: 0 4px 16px rgba(245, 158, 11, 0.22);
-
-  /* Spacing & Radii */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-
-  --border-radius-sm: 6px;
-  --border-radius-md: 10px;
-  --border-radius-lg: 14px;
-  --border-radius-full: 9999px;
-
-  /* Layout */
-  --sidebar-width: 264px;
-  --navbar-height: 64px;
-
-  /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-
-  --transition-fast: 0.14s cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-normal: 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-8: 32px; --gap: 18px;
+  --border-radius-sm: 8px; --border-radius-md: 10px; --border-radius-lg: 14px; --border-radius-full: 9999px;
+  --sidebar-width: 248px; --navbar-height: 60px; --edge: 14px;
+  --font-sans: var(--font-inter), "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --transition-fast: .12s ease; --transition-normal: .22s ease;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-primary: #0c1424; --bg-secondary: #131e31; --bg-elevated: #18253c; --bg-tertiary: #131e31; --bg-hover: #1b2943; --bg-active: #16294d; --field: #0f192b; --overlay: rgba(2, 6, 14, .68);
+  --text-primary: #eef2f8; --text-secondary: #aeb9ca; --text-muted: #a0adc1;
+  --accent-primary: #2f6fe0; --accent-hover: #2a65ce; --accent-text: #9cc0ff; --accent-soft: #16294d; --accent-border: #2f4f88; --accent-gradient: linear-gradient(135deg, #2f6fe0, #1d55c4);
+  --status-success: #4fd39a; --status-success-bg: #10302a; --status-success-border: #1f5b49; --status-warning: #f7c35c; --status-warning-bg: #33280f; --status-warning-border: #6d5320; --status-danger: #ff9a92; --status-danger-bg: #3a1c22; --status-danger-border: #713339; --status-info: #84bdf7; --status-info-bg: #15304f; --status-info-border: #2a5484; --on-status: #0b1220;
+  --border-light: #26354f; --border-subtle: #1e2b42; --border-hover: #435574; --shadow-card: 0 10px 28px -20px rgba(0, 0, 0, .7); --shadow-glow: 0 24px 60px -14px rgba(0, 0, 0, .7); --shadow-accent: none;
+  --wash: radial-gradient(1100px 620px at 92% -10%, #17325f 0, transparent 64%), radial-gradient(900px 620px at 4% 106%, #0e3540 0, transparent 62%), linear-gradient(180deg, #0d1628, #0a111f);
+  --frame: linear-gradient(180deg, #17243f, #111c31); --bar: linear-gradient(90deg, #14203a, #182746); --inside: linear-gradient(180deg, #0f192c, #0c1525); --kpi: linear-gradient(145deg, #15213a, #1a2b4b); --card: linear-gradient(165deg, #142036, #121c2f); --thead: linear-gradient(180deg, #1a2843, #18253e); --thead-end: #18253e; --foot: linear-gradient(90deg, #131e35, #111b2f); --cover: linear-gradient(115deg, #14346e 0%, #1c4fa6 52%, #156272 100%); --logo-a: #f1f5f9; --logo-b: #cbd5e1;
+  --c1: #5b9ff0; --c2: #d98a1c; --c3: #27a884; --c4: #9b82e6; --c-grid: #22304a; --c-track: #1f3050;
 }
 
 html,
@@ -81,10 +47,7 @@ body {
 body {
   min-height: 100%;
   color: var(--text-primary);
-  background:
-    radial-gradient(circle at 0% 0%, rgba(245, 158, 11, 0.05) 0%, transparent 42%),
-    radial-gradient(circle at 100% 0%, rgba(56, 189, 248, 0.04) 0%, transparent 38%),
-    var(--bg-primary);
+  background: var(--wash) fixed, var(--bg-primary);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
@@ -152,3 +115,20 @@ textarea {
   text-align: right;
   font-family: var(--font-sans);
 }
+
+/* ---- Shared page rules: every page gets the same headings, fields, tables and focus ring ---- */
+main h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; color: var(--text-primary); }
+main h2 { font-size: 1.02rem; font-weight: 650; letter-spacing: -.01em; }
+main :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']), select, textarea) { background-color: var(--field); color: var(--text-primary); border-color: var(--border-hover); border-radius: 8px; min-height: 40px; }
+main option { background: var(--bg-secondary); color: var(--text-primary); }
+main ::placeholder { color: var(--text-muted); opacity: 1; }
+main input[type='checkbox'], main input[type='radio'] { accent-color: var(--accent-primary); width: 17px; height: 17px; }
+:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent-text) !important; outline-offset: 2px; }
+button:disabled { cursor: not-allowed; }
+.hover-lift:hover { transform: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+main button:not([class]):not([style]), main button[class="undefined"] { min-height: 40px; padding: 8px 16px; border: 0; border-radius: 8px; background: var(--accent-primary); color: var(--accent-ink); font-weight: 600; cursor: pointer; }
+/* Wide tables scroll inside themselves on a phone instead of pushing the page sideways. */
+@media (max-width: 768px) { main :is(input, select, textarea) { font-size: 16px; } main { overflow-x: clip; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+@media print { aside, header[data-app], [data-no-print] { display: none !important; } body { background: #fff; } main { padding: 0 !important; } }

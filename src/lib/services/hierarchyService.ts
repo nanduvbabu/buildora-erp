@@ -112,6 +112,7 @@ export async function updateRolePermission(
   const { error } = await supabase.from('role_permissions')
     .upsert(payload, { onConflict: 'role_name, menu_key' });
   if (error) throw error;
+  invalidateRolePermissionsCache();
   return true;
 }
 
@@ -128,5 +129,6 @@ export async function createSystemRole(role_name: string, modules: string[]) {
   const { error } = await supabase.from('role_permissions')
     .upsert(payload, { onConflict: 'role_name, menu_key' });
   if (error) throw error;
+  invalidateRolePermissionsCache();
   return true;
 }

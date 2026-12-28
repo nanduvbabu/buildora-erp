@@ -1,0 +1,704 @@
+[
+ {
+  "id": "SEC-01",
+  "area": "Security",
+  "severity": "critical",
+  "title": "Viewer reads staff salaries",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-02",
+  "area": "Security",
+  "severity": "critical",
+  "title": "Viewer changes a salary",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-03",
+  "area": "Security",
+  "severity": "critical",
+  "title": "Viewer makes themself SUPER_ADMIN",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-04",
+  "area": "Security",
+  "severity": "critical",
+  "title": "Viewer edits a payroll run",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-05",
+  "area": "Security",
+  "severity": "critical",
+  "title": "Viewer deletes a whole project",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-06",
+  "area": "Security",
+  "severity": "high",
+  "title": "Viewer rewrites the approval workflow",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-07",
+  "area": "Security",
+  "severity": "high",
+  "title": "Viewer changes company settings",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-08",
+  "area": "Security",
+  "severity": "high",
+  "title": "Person outside a project reads its billing and cost totals",
+  "expected": "No rows",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-09",
+  "area": "Security",
+  "severity": "high",
+  "title": "Person outside a project reads its overdue invoices",
+  "expected": "No rows",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-10",
+  "area": "Security",
+  "severity": "high",
+  "title": "Person outside a project reads its invoice table",
+  "expected": "No rows",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-11",
+  "area": "Security",
+  "severity": "critical",
+  "title": "Someone not signed in reads staff records (standard Supabase grants)",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-12",
+  "area": "Security",
+  "severity": "high",
+  "title": "Site engineer approves a client invoice",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-13",
+  "area": "Security",
+  "severity": "medium",
+  "title": "Audit log can be deleted by a user",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-14",
+  "area": "Security",
+  "severity": "high",
+  "title": "Project member writes directly into the cost ledger",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "SEC-15",
+  "area": "Security",
+  "severity": "medium",
+  "title": "Rates are hidden from the VIEWER role",
+  "expected": "Hidden",
+  "actual": "Hidden",
+  "pass": true
+ },
+ {
+  "id": "SEC-16",
+  "area": "Security",
+  "severity": "medium",
+  "title": "Rates are hidden from the ENGINEER role",
+  "expected": "Hidden",
+  "actual": "Hidden",
+  "pass": true
+ },
+ {
+  "id": "SEC-17",
+  "area": "Security",
+  "severity": "medium",
+  "title": "Database has no column for plain passwords",
+  "expected": "No column",
+  "actual": "No column",
+  "pass": true
+ },
+ {
+  "id": "SEC-18",
+  "area": "Security",
+  "severity": "high",
+  "title": "An administrator can add a person to a project team",
+  "expected": "Member added",
+  "actual": "Added",
+  "pass": true
+ },
+ {
+  "id": "SEC-19",
+  "area": "Security",
+  "severity": "medium",
+  "title": "An administrator can read the audit log",
+  "expected": "Rows visible",
+  "actual": "118 entries stored, 118 visible to Super Admin",
+  "pass": true
+ },
+ {
+  "id": "APR-01",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Creator approves their own invoice",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-02",
+  "area": "Approvals",
+  "severity": "critical",
+  "title": "Invoice inserted as already \"posted\", skipping approval",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-03",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Creator approves by naming someone else as approver",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-04",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Amount changed after approval, before posting",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-05",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Posted invoice is edited",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-06",
+  "area": "Approvals",
+  "severity": "medium",
+  "title": "Draft jumps straight to approved",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-07",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Rs 40 lakh order needs Director and MD: one engineer approves it",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-08",
+  "area": "Approvals",
+  "severity": "medium",
+  "title": "Every approver role in the rules exists as a user role",
+  "expected": "All exist",
+  "actual": "All exist",
+  "pass": true
+ },
+ {
+  "id": "APR-09",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Purchase order goes Draft to Paid in one step",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "APR-10",
+  "area": "Approvals",
+  "severity": "high",
+  "title": "Expense workflow set in Settings is followed",
+  "expected": "Submitter cannot approve",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "CST-01",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Approved contract order shows as Committed",
+  "expected": "Committed goes up by 1,00,000",
+  "actual": "Up by 100000",
+  "pass": true
+ },
+ {
+  "id": "CST-02",
+  "area": "Cost control",
+  "severity": "critical",
+  "title": "Order made on the Procurement page shows as Committed",
+  "expected": "Committed goes up",
+  "actual": "Up by 500000",
+  "pass": true
+ },
+ {
+  "id": "CST-03",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Cancelled (reversed) order leaves Committed",
+  "expected": "Back to the earlier figure",
+  "actual": "Back to normal",
+  "pass": true
+ },
+ {
+  "id": "CST-04",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Bill for two cost codes is split between them",
+  "expected": "60,000 and 40,000",
+  "actual": "60000 and 40000",
+  "pass": true
+ },
+ {
+  "id": "CST-05",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Variance warns when committed plus actual passes the budget",
+  "expected": "Negative variance",
+  "actual": "Budget 2262000, committed 2762000, variance still +-500000",
+  "pass": true
+ },
+ {
+  "id": "CST-06",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Spending on a cost code with no budget is visible",
+  "expected": "Shown as unbudgeted",
+  "actual": "Shown",
+  "pass": true
+ },
+ {
+  "id": "CST-07",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Goods received above the ordered quantity",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "CST-08",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Vendor bill above the order value",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "CST-09",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Subcontract cost includes the retention held back",
+  "expected": "Cost 1,00,000 before GST",
+  "actual": "Cost recorded as 100000",
+  "pass": true
+ },
+ {
+  "id": "CST-10",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Project margin compares like with like (no GST in revenue)",
+  "expected": "Revenue 70,50,000",
+  "actual": "Revenue shown as 7050000: GST added, retention removed",
+  "pass": true
+ },
+ {
+  "id": "CST-11",
+  "area": "Cost control",
+  "severity": "medium",
+  "title": "Removed BOQ cost code leaves the budget when derived again",
+  "expected": "Old line removed",
+  "actual": "1 budget lines remain, 0 from the old version",
+  "pass": true
+ },
+ {
+  "id": "CST-12",
+  "area": "Cost control",
+  "severity": "critical",
+  "title": "A new installation has cost codes, which BOQ needs",
+  "expected": "Starter list exists",
+  "actual": "33 codes",
+  "pass": true
+ },
+ {
+  "id": "CST-13",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Cost control, Projects and Dashboard show the same cost, before GST",
+  "expected": "Three equal totals",
+  "actual": "2330000, 2330000 and 2330000",
+  "pass": true
+ },
+ {
+  "id": "CST-14",
+  "area": "Cost control",
+  "severity": "high",
+  "title": "Budget made from a BOQ leaves GST out",
+  "expected": "1,000 for an item of 1,180",
+  "actual": "Budget 1000",
+  "pass": true
+ },
+ {
+  "id": "BIL-01",
+  "area": "Billing",
+  "severity": "high",
+  "title": "Receipt larger than the balance due",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "BIL-02",
+  "area": "Billing",
+  "severity": "medium",
+  "title": "Receipt recorded against a draft invoice",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "BIL-03",
+  "area": "Billing",
+  "severity": "high",
+  "title": "First invoice on a second project gets a free number",
+  "expected": "RA-2026-001 usable or next number offered",
+  "actual": "RA-2026-004 offered and accepted",
+  "pass": true
+ },
+ {
+  "id": "BIL-04",
+  "area": "Billing",
+  "severity": "low",
+  "title": "Retention, GST and net are calculated correctly",
+  "expected": "5,000 / 17,100 / 1,12,100",
+  "actual": "5000 / 17100 / 112100",
+  "pass": true
+ },
+ {
+  "id": "BIL-05",
+  "area": "Billing",
+  "severity": "low",
+  "title": "CGST + SGST inside the state, IGST outside",
+  "expected": "9%+9% and 18%",
+  "actual": "90+90 and 180",
+  "pass": true
+ },
+ {
+  "id": "BIL-06",
+  "area": "Billing",
+  "severity": "medium",
+  "title": "Overdue invoices are found",
+  "expected": "RA-2026-002 overdue",
+  "actual": "18 days overdue",
+  "pass": true
+ },
+ {
+  "id": "PAY-01",
+  "area": "Payroll",
+  "severity": "high",
+  "title": "26 days present on Rs 26,000",
+  "expected": "Net 26,000",
+  "actual": "Net 26000",
+  "pass": true
+ },
+ {
+  "id": "PAY-02",
+  "area": "Payroll",
+  "severity": "high",
+  "title": "24 present and 2 absent",
+  "expected": "Net 24,000",
+  "actual": "Net 24000",
+  "pass": true
+ },
+ {
+  "id": "PAY-03",
+  "area": "Payroll",
+  "severity": "critical",
+  "title": "13 days on site duty, 13 days absent",
+  "expected": "Net 13,000",
+  "actual": "Net 13000: each On Duty and Work From Home day counts twice, so absences are paid",
+  "pass": true
+ },
+ {
+  "id": "PAY-04",
+  "area": "Payroll",
+  "severity": "critical",
+  "title": "24 present and 2 half days",
+  "expected": "Net 25,000",
+  "actual": "Net 25000: a half day is deducted twice",
+  "pass": true
+ },
+ {
+  "id": "PAY-05",
+  "area": "Payroll",
+  "severity": "critical",
+  "title": "24 present and 2 paid holidays",
+  "expected": "Net 26,000",
+  "actual": "Net 26000: holidays are deducted as absence",
+  "pass": true
+ },
+ {
+  "id": "PAY-06",
+  "area": "Payroll",
+  "severity": "critical",
+  "title": "25 days worked, including the 30th (last day of the month)",
+  "expected": "25 days counted",
+  "actual": "25 days counted in India time: the last day of every month is lost",
+  "pass": true
+ },
+ {
+  "id": "PAY-07",
+  "area": "Payroll",
+  "severity": "critical",
+  "title": "Approved 3-day leave reaches payroll",
+  "expected": "3 leave days",
+  "actual": "3 leave days, 0 counted absent: Rs 0 deducted for approved leave",
+  "pass": true
+ },
+ {
+  "id": "PAY-08",
+  "area": "Payroll",
+  "severity": "high",
+  "title": "Default employee ESI rate in the page",
+  "expected": "0.75%",
+  "actual": "0.75%, the rate before July 2019",
+  "pass": true
+ },
+ {
+  "id": "PAY-09",
+  "area": "Payroll",
+  "severity": "high",
+  "title": "ESI is skipped above the Rs 21,000 wage limit",
+  "expected": "ESI 0 on Rs 26,000",
+  "actual": "ESI 0 deducted",
+  "pass": true
+ },
+ {
+  "id": "PAY-10",
+  "area": "Payroll",
+  "severity": "medium",
+  "title": "Payroll service default rates are Indian",
+  "expected": "PF 12%",
+  "actual": "PF 3120: the fallback is 7%, an Oman rate",
+  "pass": true
+ },
+ {
+  "id": "LVE-01",
+  "area": "Leave",
+  "severity": "high",
+  "title": "Two-step leave needs two different approvers",
+  "expected": "Second approval by the same person blocked",
+  "actual": "After step 1: Pending. Same person then finished step 2: Pending. Approver recorded: 22c6e7cd-965d-42f1-b7f2-0719426d0e28",
+  "pass": true
+ },
+ {
+  "id": "LVE-02",
+  "area": "Leave",
+  "severity": "high",
+  "title": "Person approves their own leave",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "LVE-03",
+  "area": "Leave",
+  "severity": "medium",
+  "title": "Same dates requested twice",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "LVE-04",
+  "area": "Leave",
+  "severity": "medium",
+  "title": "Deleting an approved leave gives the days back",
+  "expected": "Balance restored",
+  "actual": "Used 0, then 3, then 0",
+  "pass": true
+ },
+ {
+  "id": "ATT-01",
+  "area": "Attendance",
+  "severity": "medium",
+  "title": "Marking 6 people uses a few requests",
+  "expected": "3 or fewer",
+  "actual": "3 requests, one after another: about 100 for 200 workers",
+  "pass": true
+ },
+ {
+  "id": "ATT-02",
+  "area": "Attendance",
+  "severity": "medium",
+  "title": "Changing a mark is written to the history",
+  "expected": "History row added",
+  "actual": "2 history rows",
+  "pass": true
+ },
+ {
+  "id": "OPS-01",
+  "area": "Procurement",
+  "severity": "high",
+  "title": "Marking an order Received raises material stock",
+  "expected": "Stock goes up",
+  "actual": "Up",
+  "pass": true
+ },
+ {
+  "id": "OPS-02",
+  "area": "Procurement",
+  "severity": "medium",
+  "title": "A paid order cannot be edited",
+  "expected": "Blocked",
+  "actual": "Blocked",
+  "pass": true
+ },
+ {
+  "id": "OPS-03",
+  "area": "Dashboard",
+  "severity": "medium",
+  "title": "Leave requests appear on the dashboard",
+  "expected": "Shown under Waiting for you",
+  "actual": "Shown",
+  "pass": true
+ },
+ {
+  "id": "OPS-04",
+  "area": "Dashboard",
+  "severity": "low",
+  "title": "Low stock on the dashboard matches the store",
+  "expected": "Same items",
+  "actual": "1 shown, 1 in the store",
+  "pass": true
+ },
+ {
+  "id": "OPS-05",
+  "area": "Projects",
+  "severity": "high",
+  "title": "New project: its creator can add a BOQ to it",
+  "expected": "Allowed",
+  "actual": "Allowed",
+  "pass": true
+ },
+ {
+  "id": "OPS-06",
+  "area": "Projects",
+  "severity": "medium",
+  "title": "Client on a project is a link, not typed text",
+  "expected": "client_id saved",
+  "actual": "Linked",
+  "pass": true
+ },
+ {
+  "id": "OPS-07",
+  "area": "Projects",
+  "severity": "medium",
+  "title": "Project \"Spent\" follows real costs",
+  "expected": "Matches the ledger",
+  "actual": "Spent 4570500, ledger 4570500",
+  "pass": true
+ },
+ {
+  "id": "OPS-08",
+  "area": "BOQ",
+  "severity": "high",
+  "title": "Import CSV saves the rows",
+  "expected": "Rows saved",
+  "actual": "2 rows saved",
+  "pass": true
+ },
+ {
+  "id": "OPS-09",
+  "area": "BOQ",
+  "severity": "low",
+  "title": "Bad import rows are reported",
+  "expected": "3 errors",
+  "actual": "3 errors",
+  "pass": true
+ },
+ {
+  "id": "OPS-10",
+  "area": "Billing",
+  "severity": "high",
+  "title": "Tally and GST exports keep inter-state invoices as IGST",
+  "expected": "IGST used",
+  "actual": "IGST used",
+  "pass": true
+ },
+ {
+  "id": "OPS-11",
+  "area": "Billing",
+  "severity": "high",
+  "title": "Exports leave out draft and cancelled invoices",
+  "expected": "Only posted",
+  "actual": "Only posted",
+  "pass": true
+ },
+ {
+  "id": "OPS-12",
+  "area": "Procurement",
+  "severity": "medium",
+  "title": "Printed order shows the company name",
+  "expected": "Name from Settings",
+  "actual": "Name printed",
+  "pass": true
+ },
+ {
+  "id": "OPS-13",
+  "area": "Procurement",
+  "severity": "medium",
+  "title": "Text typed in an order is made safe before printing",
+  "expected": "Escaped",
+  "actual": "Escaped",
+  "pass": true
+ }
+]

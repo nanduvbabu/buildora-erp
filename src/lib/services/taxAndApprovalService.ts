@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase/client';
 
-export type ApprovalDocType = 'PR' | 'PO' | 'PAYMENT' | 'VARIATION';
+export type ApprovalDocType = 'PR' | 'PO' | 'PAYMENT' | 'VARIATION' | 'INVOICE';
 
 export interface IndianTaxInput {
   taxableAmount: number;
@@ -77,28 +77,32 @@ interface ApprovalTier {
 
 const DEFAULT_RULES: Record<ApprovalDocType, ApprovalTier[]> = {
   PR: [
-    { min: 0, max: 50_000, roles: ['PM'] },
-    { min: 50_000.01, max: 500_000, roles: ['PM'] },
-    { min: 500_000.01, max: 2_500_000, roles: ['PM', 'Director'] },
-    { min: 2_500_000.01, max: null, roles: ['PM', 'Director'] },
+    { min: 0, max: 50_000, roles: ['PROJECT_MANAGER'] },
+    { min: 50_000.01, max: 500_000, roles: ['PROJECT_MANAGER'] },
+    { min: 500_000.01, max: 2_500_000, roles: ['PROJECT_MANAGER', 'DIRECTOR'] },
+    { min: 2_500_000.01, max: null, roles: ['PROJECT_MANAGER', 'DIRECTOR'] },
   ],
   PO: [
-    { min: 0, max: 50_000, roles: ['PM'] },
-    { min: 50_000.01, max: 500_000, roles: ['PM', 'Purchase Head'] },
-    { min: 500_000.01, max: 2_500_000, roles: ['PM', 'Director'] },
-    { min: 2_500_000.01, max: null, roles: ['Director', 'MD'] },
+    { min: 0, max: 50_000, roles: ['PROJECT_MANAGER'] },
+    { min: 50_000.01, max: 500_000, roles: ['PROJECT_MANAGER', 'PURCHASE_HEAD'] },
+    { min: 500_000.01, max: 2_500_000, roles: ['PROJECT_MANAGER', 'DIRECTOR'] },
+    { min: 2_500_000.01, max: null, roles: ['DIRECTOR', 'MD'] },
   ],
   PAYMENT: [
-    { min: 0, max: 50_000, roles: ['Accounts Head'] },
-    { min: 50_000.01, max: 500_000, roles: ['Accounts Head', 'PM'] },
-    { min: 500_000.01, max: 2_500_000, roles: ['Director'] },
-    { min: 2_500_000.01, max: null, roles: ['Director', 'MD'] },
+    { min: 0, max: 50_000, roles: ['ACCOUNTS_HEAD'] },
+    { min: 50_000.01, max: 500_000, roles: ['ACCOUNTS_HEAD', 'PROJECT_MANAGER'] },
+    { min: 500_000.01, max: 2_500_000, roles: ['DIRECTOR'] },
+    { min: 2_500_000.01, max: null, roles: ['DIRECTOR', 'MD'] },
+  ],
+  INVOICE: [
+    { min: 0, max: 2_500_000, roles: ['ACCOUNTS_HEAD'] },
+    { min: 2_500_000.01, max: null, roles: ['ACCOUNTS_HEAD', 'DIRECTOR'] },
   ],
   VARIATION: [
-    { min: 0, max: 50_000, roles: ['PM'] },
-    { min: 50_000.01, max: 500_000, roles: ['PM', 'QS'] },
-    { min: 500_000.01, max: 2_500_000, roles: ['Director'] },
-    { min: 2_500_000.01, max: null, roles: ['Director', 'Client'] },
+    { min: 0, max: 50_000, roles: ['PROJECT_MANAGER'] },
+    { min: 50_000.01, max: 500_000, roles: ['PROJECT_MANAGER', 'QS'] },
+    { min: 500_000.01, max: 2_500_000, roles: ['DIRECTOR'] },
+    { min: 2_500_000.01, max: null, roles: ['DIRECTOR', 'MD'] },
   ],
 };
 
@@ -111,7 +115,7 @@ export function getRequiredApproversLocal(
   const idx = tiers.findIndex(
     (t) => amount >= t.min && (t.max === null || amount <= t.max)
   );
-  if (idx === -1) return ['Director', 'MD'];
+  if (idx === -1) return ['DIRECTOR', 'MD'];
   if (isOverrun && idx < tiers.length - 1) {
     return tiers[idx + 1].roles;
   }
@@ -132,4 +136,11 @@ export async function fetchRequiredApprovers(
     return getRequiredApproversLocal(docType, amount, isOverrun);
   }
   return data as string[];
+}
+
+/** Next free document number across every project, such as RA-2026-004. */
+export async function nextDocNumber(table: string, prefix: string): Promise<string> {
+  const { data, error } = await supabase.rpc('next_doc_number', { p_table: table, p_prefix: prefix });
+  if (error) throw error;
+  return data as string;
 }

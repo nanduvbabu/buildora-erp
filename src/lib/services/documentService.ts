@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { mustChange } from '@/lib/utils/errors';
 
 export interface HRDocument {
   id: string;
@@ -54,18 +55,16 @@ export async function uploadFile(
   parentId: string | null = null
 ): Promise<HRDocument> {
   const fileExt = file.name.split('.').pop();
-  const fileName = `${Math.random().toString(36).substring(2)}-${Date.now()}.${fileExt}`;
+  const fileName = `${crypto.randomUUID()}.${fileExt}`;
   const filePath = `employees/${employeeId}/${fileName}`;
 
-  const { error: uploadError, data: uploadData } = await supabase.storage
+  const { error: uploadError } = await supabase.storage
     .from('hr_documents')
     .upload(filePath, file);
 
   if (uploadError) throw uploadError;
 
-  const { data: urlData } = supabase.storage
-    .from('hr_documents')
-    .getPublicUrl(filePath);
+  // The bucket is private, so only the path is stored. Links are made when the file is opened.
 
   const { data, error } = await supabase
     .from('hr_documents')
@@ -74,18 +73,17 @@ export async function uploadFile(
       employee_id: employeeId,
       parent_id: parentId,
       type: 'file',
-      file_url: urlData.publicUrl,
+      file_url: filePath,
       file_size: file.size,
       content_type: file.type
     }])
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) { await supabase.storage.from('hr_documents').remove([filePath]); throw error; }
   return data;
 }
 
 export async function deleteDocument(id: string): Promise<void> {
-  const { error } = await supabase.from('hr_documents').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('hr_documents').delete().eq('id', id).select('id'));
 }

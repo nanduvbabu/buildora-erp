@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { isAdminRole, normRole } from '@/lib/utils/roles';
 
 export type ApproverType = 'ROLE' | 'USER' | 'DIRECT_MANAGER' | 'PROJECT_MANAGER';
 export type ApprovalModule = 'LEAVE' | 'PROCUREMENT' | 'EXPENSE';
@@ -19,16 +20,14 @@ export async function getApprovalWorkflows(moduleName: ApprovalModule): Promise<
     .eq('module', moduleName)
     .order('step_order', { ascending: true });
 
-  if (error) {
-    console.error('Error fetching approval workflows:', error);
-    return [];
-  }
+  if (error) throw error;
   return data || [];
 }
 
 export async function saveApprovalWorkflows(moduleName: ApprovalModule, steps: ApprovalWorkflowStep[]): Promise<void> {
-  // Clear existing steps for this module
-  await supabase.from('approval_workflows').delete().eq('module', moduleName);
+  const before = await getApprovalWorkflows(moduleName);
+  const { error: clearErr } = await supabase.from('approval_workflows').delete().eq('module', moduleName);
+  if (clearErr) throw clearErr;
 
   if (steps.length > 0) {
     // Insert new steps
@@ -39,7 +38,11 @@ export async function saveApprovalWorkflows(moduleName: ApprovalModule, steps: A
         module: moduleName
       }))
     );
-    if (error) throw error;
+    if (error) {
+      // Put the old steps back: a module without steps would let one person approve alone.
+      if (before.length) await supabase.from('approval_workflows').insert(before);
+      throw error;
+    }
   }
 }
 
@@ -54,12 +57,15 @@ export function canUserApprove(
 ): boolean {
   if (!currentUser) return false;
 
-  // Super Admin can always approve / override
-  if (currentUser.role === 'SUPER_ADMIN') return true;
+  // Nobody approves their own request, whatever their role.
+  const mine = currentUser.employee_id || currentUser.employees?.id;
+  if (mine && requestContext?.employee_id && mine === requestContext.employee_id) return false;
+
+  if (isAdminRole(currentUser.role)) return true;
 
   // If no specific step or workflow defined, default to ADMIN or HR_MANAGER
   if (!step) {
-    return currentUser.role === 'ADMIN' || currentUser.role === 'HR_MANAGER';
+    return normRole(currentUser.role) === 'HR_MANAGER' || (!!requestContext?.manager_id && requestContext.manager_id === mine);
   }
 
   const currentEmpId = currentUser.employee_id || currentUser.employees?.id || currentUser.id;
@@ -70,7 +76,7 @@ export function canUserApprove(
       return step.approver_value === currentEmpId || step.approver_value === currentUser.id;
 
     case 'ROLE':
-      return !!step.approver_value && currentRole?.toLowerCase() === step.approver_value.toLowerCase();
+      return !!step.approver_value && normRole(currentRole) === normRole(step.approver_value);
 
     case 'DIRECT_MANAGER':
       return !!requestContext?.manager_id && requestContext.manager_id === currentEmpId;

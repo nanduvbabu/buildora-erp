@@ -1,609 +1,85 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
-import {
-  computePayroll,
-  savePayrollRun,
-  getAllPayrollRuns,
-  deletePayrollRun,
-  MONTHS,
-  EmployeePayrollSummary,
-  PayrollRun
-} from '@/lib/services/payrollService';
-import { useAuth } from '@/lib/context/AuthContext';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { computePayroll, deletePayrollRun, ESI_WAGE_LIMIT, getAllPayrollRuns, MONTHS, savePayrollRun, type EmployeePayrollSummary, type PayrollRun } from '@/lib/services/payrollService';
+import { getCompanySettings, type CompanySettings } from '@/lib/services/settingsService';
 import { exportToCSV } from '@/lib/utils/csvExport';
-import styles from './payroll.module.css';
+import { friendlyError } from '@/lib/utils/errors';
+import { printHtml, printPage, rs } from '@/lib/utils/print';
+import { roleIn, roleLabel, seesPay } from '@/lib/utils/roles';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import type { Row } from '@/features/data';
+import { DataTable, Drawer, Facts, Field, Kpis, Note, rupees, Tabs, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
 
-const currYear = new Date().getFullYear();
-const currMonth = new Date().getMonth() + 1;
+type Slip = Pick<PayrollRun, 'working_days' | 'present_days' | 'absent_days' | 'leave_days' | 'half_days' | 'gross_salary' | 'absent_deduction' | 'half_day_deduction' | 'net_salary'> & { name: string; role: string; department: string; pf: number; esi: number; tax: number; month: number; year: number; final: boolean };
+const now = new Date(); const n = (v: unknown) => Number(v || 0);
+const fromSummary = (x: EmployeePayrollSummary, month: number, year: number): Slip => ({ name: x.name, role: x.role, department: x.department, working_days: x.working_days, present_days: x.present_days, absent_days: x.absent_days, leave_days: x.leave_days, half_days: x.half_days, gross_salary: x.salary, absent_deduction: x.absent_deduction, half_day_deduction: x.half_day_deduction, net_salary: x.net_salary, pf: x.pf_deduction, esi: x.esi_deduction, tax: x.tax_deduction, month, year, final: false });
+const fromRun = (r: PayrollRun): Slip => ({ ...r, name: r.employees?.name || 'Former employee', role: r.employees?.role || '', department: r.employees?.department || '', pf: n(r.pf_deduction), esi: n(r.esi_deduction), tax: n(r.tax_deduction), month: r.period_month, year: r.period_year, final: true });
+/** True when the saved salary no longer matches today's attendance, leave or rates. */
+const changed = (x: EmployeePayrollSummary) => !!x.existing_run && Math.abs(n(x.existing_run.net_salary) - x.net_salary) > 0.5;
 
 export default function PayrollPage() {
-  const { user } = useAuth();
-  const generatedByName = user?.employees?.name || user?.email || 'System';
-
-  const [activeTab, setActiveTab] = useState<'process' | 'history'>('process');
-
-  // Process Payroll State
-  const [month, setMonth] = useState(currMonth);
-  const [year, setYear] = useState(currYear);
-  const [summaries, setSummaries] = useState<EmployeePayrollSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState<string | null>(null);
-  const [saved, setSaved] = useState<Set<string>>(new Set());
-
-  // Statutory Rates State (R21)
+  const me = useMe(); const may = seesPay(me.role); const canRun = roleIn(me.role, 'HR_MANAGER', 'ACCOUNTS_HEAD');
+  const [tab, setTab] = useState<'run' | 'history'>('run'); const [month, setMonth] = useState(now.getMonth() + 1); const [year, setYear] = useState(now.getFullYear());
   const [pfPct, setPfPct] = useState<number>(12);
-  const [esiPct, setEsiPct] = useState<number>(1.75);
-  const [taxPct, setTaxPct] = useState<string>('auto'); // 'auto' or numeric %
+  const [esiPct, setEsiPct] = useState<number>(0.75);
+  const [taxPct, setTaxPct] = useState<number>(0); const [pfCeiling, setPfCeiling] = useState(false);
+  const [rows, setRows] = useState<EmployeePayrollSummary[]>([]); const [runs, setRuns] = useState<PayrollRun[]>([]); const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [busy, setBusy] = useState('');
+  const [open, setOpen] = useState<EmployeePayrollSummary | null>(null); const [run, setRun] = useState<PayrollRun | null>(null); const [company, setCompany] = useState<CompanySettings>({}); const latest = useRef(0);
+  useEffect(() => { void getCompanySettings().then(setCompany).catch(() => {}); }, []);
+  const load = useCallback(async () => {
+    if (!may) return; const mine = ++latest.current; setLoading(true);
+    try { if (tab === 'run') { const r = await computePayroll(month, year, { pfPct, esiPct, taxPct, pfCeiling }); if (mine === latest.current) setRows(r); } else { const r = await getAllPayrollRuns(); if (mine === latest.current) setRuns(r); } if (mine === latest.current) setError(''); }
+    catch (e) { if (mine === latest.current) setError(friendlyError(e)); } finally { if (mine === latest.current) setLoading(false); }
+  }, [may, tab, month, year, pfPct, esiPct, taxPct, pfCeiling]);
+  useEffect(() => { queueMicrotask(() => void load()); }, [load]);
 
-  // Payroll History State (R11)
-  const [historyRuns, setHistoryRuns] = useState<PayrollRun[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyPeriodFilter, setHistoryPeriodFilter] = useState<string>('all'); // 'all' or 'MM-YYYY'
-  const [historySearch, setHistorySearch] = useState<string>('');
-
-  const fetchPayroll = async () => {
-    setLoading(true);
-    try {
-      const config = {
-        pfPct,
-        esiPct,
-        taxPct: taxPct === 'auto' ? undefined : Number(taxPct),
-      };
-      const data = await computePayroll(month, year, config);
-      setSummaries(data);
-      const already = new Set(data.filter(s => s.existing_run?.status === 'Generated').map(s => s.employee_id));
-      setSaved(already);
-    } catch (e) {
-      console.error('Failed to compute payroll:', e);
-    } finally {
-      setLoading(false);
-    }
+  const byName = me.user?.employees?.name || me.user?.email || 'Payroll'; const total = (k: keyof EmployeePayrollSummary) => rows.reduce((a, r) => a + n(r[k]), 0);
+  const noPay = rows.filter((r) => !r.salary); const todo = rows.filter((r) => r.salary > 0 && (!r.existing_run || changed(r))); const early = year > now.getFullYear() || (year === now.getFullYear() && month >= now.getMonth() + 1); const unmarked = rows.filter((r) => n(r.unmarked_days) > 0);
+  const save = async (list: EmployeePayrollSummary[]) => {
+    if (!list.length || busy) return; const again = list.filter(changed).length;
+    if ((early || again || list.length > 1) && !(await askConfirm(`Save ${MONTHS[month - 1]} ${year} salary for ${list.length === 1 ? list[0].name : `${list.length} people`}?`, { action: 'Save salary', body: [early && 'This month is not over, so later days count as absent.', again && `${again} saved ${again === 1 ? 'salary' : 'salaries'} will be replaced.`, `Total to pay: ${rupees(list.reduce((a, r) => a + r.net_salary, 0))}.`].filter(Boolean).join(' ') }))) return;
+    const failed: string[] = []; for (const [i, r] of list.entries()) { setBusy(`Saving ${i + 1} of ${list.length}`); try { await savePayrollRun(r, month, year, byName); } catch (e) { failed.push(`${r.name}: ${friendlyError(e)}`); } }
+    setBusy(''); setOpen(null); if (failed.length) notify(`${failed.length} of ${list.length} were not saved`, 'bad', failed.slice(0, 3).join('. ')); else notify(list.length === 1 ? `Salary saved for ${list[0].name}` : `Salary saved for ${list.length} people`); await load();
   };
+  const remove = async (r: PayrollRun) => { if (!(await askConfirm(`Delete this salary record?`, { action: 'Delete', danger: true, body: `${r.employees?.name}, ${MONTHS[r.period_month - 1]} ${r.period_year}. This cannot be undone.` }))) return; try { await deletePayrollRun(r.id!); setRun(null); notify('Salary record deleted'); await load(); } catch (e) { showError(e, 'The record was not deleted'); } };
+  const print = (x: Slip) => printPage(printHtml(company, { kind: x.final ? 'Payslip' : 'Payslip (draft)', number: `${MONTHS[x.month - 1]} ${x.year}`, to: { label: 'Employee', name: x.name, lines: [x.role && roleLabel(x.role), x.department] }, facts: [['Paid days', x.working_days - x.absent_days - x.half_days / 2], ['Leave days', x.leave_days], ['Unpaid days', x.absent_days], ['Half days', x.half_days]], columns: [{ label: 'Particulars' }, { label: 'Earnings (₹)', right: true }, { label: 'Deductions (₹)', right: true }],
+    rows: [['Monthly salary', rs(x.gross_salary), ''], ...([['Unpaid days', x.absent_deduction], ['Half days', x.half_day_deduction], ['Provident fund (employee)', x.pf], ['ESI (employee)', x.esi], ['Income tax (TDS)', x.tax]] as [string, number][]).filter(([, v]) => n(v)).map(([k, v]) => [k, '', rs(v)])], totals: [['Total deductions', rs(x.gross_salary - x.net_salary)], ['Net salary', rs(x.net_salary)]], words: x.net_salary, signs: ['Employee', 'For the company'] }));
+  const title = (k: string) => { const [y, m] = k.split('-'); return `${MONTHS[Number(m) - 1]} ${y}`; };
+  const facts = (x: Slip) => <Facts items={[['Monthly salary', rupees(x.gross_salary)], ['Days worked', x.present_days], ['Paid leave', x.leave_days], ['Unpaid days', x.absent_days], ['Half days', x.half_days], ['Cut for unpaid days', rupees(x.absent_deduction)], ['Cut for half days', rupees(x.half_day_deduction)], ['PF', rupees(x.pf)], ['ESI', rupees(x.esi)], ['Income tax', rupees(x.tax)], ['Net salary', <b key="n">{rupees(x.net_salary)}</b>]]} />;
 
-  const fetchHistory = async () => {
-    setHistoryLoading(true);
-    try {
-      const runs = await getAllPayrollRuns();
-      setHistoryRuns(runs);
-    } catch (e) {
-      console.error('Failed to load payroll history:', e);
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === 'process') {
-      fetchPayroll();
-    } else {
-      fetchHistory();
-    }
-  }, [activeTab, month, year, pfPct, esiPct, taxPct]);
-
-  const handleSave = async (summary: EmployeePayrollSummary) => {
-    setSaving(summary.employee_id);
-    try {
-      await savePayrollRun(summary, month, year, generatedByName);
-      setSaved(prev => new Set([...prev, summary.employee_id]));
-    } catch (e) {
-      console.error(e);
-      alert('Failed to save payroll run.');
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const handleSaveAll = async () => {
-    for (const s of summaries) {
-      if (!saved.has(s.employee_id)) await handleSave(s);
-    }
-  };
-
-  const handleDeleteHistoryRun = async (id: string) => {
-    if (!window.confirm('Are you sure you want to delete this payroll record?')) return;
-    try {
-      await deletePayrollRun(id);
-      setHistoryRuns(prev => prev.filter(r => r.id !== id));
-    } catch (err) {
-      console.error(err);
-      alert('Failed to delete payroll record.');
-    }
-  };
-
-  const fmt = (n: number) => `₹ ${n.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-
-  const totalGross = summaries.reduce((a, s) => a + s.salary, 0);
-  const totalNet = summaries.reduce((a, s) => a + s.net_salary, 0);
-  const totalDeductions = summaries.reduce((a, s) => a + s.total_deductions, 0);
-  const totalPF = summaries.reduce((a, s) => a + s.pf_deduction, 0);
-  const totalESI = summaries.reduce((a, s) => a + s.esi_deduction, 0);
-  const totalTax = summaries.reduce((a, s) => a + s.tax_deduction, 0);
-
-  const years = [currYear - 1, currYear, currYear + 1];
-
-  // R16: Export Processed Payroll to CSV
-  const handleExportProcessedCSV = () => {
-    const headers = [
-      'Employee Name',
-      'Role',
-      'Department',
-      'Gross Salary (INR)',
-      'Working Days',
-      'Present Days',
-      'Absent Days',
-      'Half Days',
-      'Leave Days',
-      'Absent/Half Deduction (INR)',
-      'PF (12%) (INR)',
-      'ESI (1.75%) (INR)',
-      'Tax Deduction (INR)',
-      'Total Deductions (INR)',
-      'Net Payable (INR)',
-      'Status'
-    ];
-
-    const rows = summaries.map(s => [
-      s.name,
-      s.role,
-      s.department || '',
-      s.salary,
-      s.working_days,
-      s.present_days,
-      s.absent_days,
-      s.half_days,
-      s.leave_days,
-      s.absent_deduction + s.half_day_deduction,
-      s.pf_deduction,
-      s.esi_deduction,
-      s.tax_deduction,
-      s.total_deductions,
-      s.net_salary,
-      saved.has(s.employee_id) ? 'Generated' : 'Draft'
-    ]);
-
-    exportToCSV(`Payroll_${MONTHS[month - 1]}_${year}`, headers, rows);
-  };
-
-  // R16: Export Payroll History to CSV
-  const handleExportHistoryCSV = () => {
-    const headers = [
-      'Period',
-      'Employee Name',
-      'Role',
-      'Department',
-      'Gross Salary (INR)',
-      'Present Days',
-      'Absent Days',
-      'Absent Deduction (INR)',
-      'Half Day Deduction (INR)',
-      'PF Deduction (INR)',
-      'ESI Deduction (INR)',
-      'Tax Deduction (INR)',
-      'Net Salary (INR)',
-      'Status',
-      'Generated By',
-      'Generated At'
-    ];
-
-    const rows = filteredHistory.map(r => [
-      `${MONTHS[r.period_month - 1]} ${r.period_year}`,
-      r.employees?.name || 'Unknown',
-      r.employees?.role || '',
-      r.employees?.department || '',
-      r.gross_salary,
-      r.present_days,
-      r.absent_days,
-      r.absent_deduction,
-      r.half_day_deduction,
-      r.pf_deduction || 0,
-      r.esi_deduction || 0,
-      r.tax_deduction || 0,
-      r.net_salary,
-      r.status,
-      r.generated_by || '',
-      r.generated_at ? new Date(r.generated_at).toLocaleDateString('en-IN') : ''
-    ]);
-
-    exportToCSV(`Payroll_History_Export_${new Date().toISOString().slice(0, 10)}`, headers, rows);
-  };
-
-  // Filtered History
-  const filteredHistory = useMemo(() => {
-    return historyRuns.filter(r => {
-      if (historyPeriodFilter !== 'all') {
-        const [mStr, yStr] = historyPeriodFilter.split('-');
-        if (r.period_month !== Number(mStr) || r.period_year !== Number(yStr)) {
-          return false;
-        }
-      }
-      if (historySearch) {
-        const q = historySearch.toLowerCase();
-        const empName = r.employees?.name?.toLowerCase() || '';
-        const dept = r.employees?.department?.toLowerCase() || '';
-        if (!empName.includes(q) && !dept.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [historyRuns, historyPeriodFilter, historySearch]);
-
-  const uniqueHistoryPeriods = useMemo(() => {
-    const set = new Set<string>();
-    historyRuns.forEach(r => {
-      set.add(`${r.period_month}-${r.period_year}`);
-    });
-    return Array.from(set);
-  }, [historyRuns]);
-
+  if (!may) return <div className={s.page}><PageHeader group="People" title="Payroll" /><Note>Your role does not include salaries.</Note></div>;
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Payroll Management</h1>
-          <p className={styles.subtitle}>Process monthly employee compensation, statutory deductions (PF, ESI, Tax), and review history.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          {/* Tab Switcher */}
-          <div style={{ display: 'inline-flex', background: 'rgba(255,255,255,0.06)', borderRadius: '10px', padding: '4px' }}>
-            <button
-              onClick={() => setActiveTab('process')}
-              style={{
-                background: activeTab === 'process' ? '#6366f1' : 'transparent',
-                color: activeTab === 'process' ? '#fff' : '#94a3b8',
-                border: 'none',
-                padding: '8px 16px',
-                borderRadius: '8px',
-                cursor: 'pointer',
-                fontWeight: 600,
-                fontSize: '0.85rem'
-              }}
-            >
-              📊 Process Payroll
-            </button>
-            <button
-              onClick={() => setActiveTab('history')}
-              style={{
-                background: activeTab === 'history' ? '#6366f1' : 'transparent',
-                color: activeTab === 'history' ? '#fff' : '#94a3b8',
-                border: 'none',
-                padding: '8px 16px',
-                borderRadius: '8px',
-                cursor: 'pointer',
-                fontWeight: 600,
-                fontSize: '0.85rem'
-              }}
-            >
-              📜 Payroll History ({historyRuns.length})
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {activeTab === 'process' && (
-        <>
-          {/* Control Bar with Period & Statutory Settings */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', background: 'rgba(255,255,255,0.03)', padding: '16px 20px', borderRadius: '12px', marginBottom: '20px', border: '1px solid rgba(255,255,255,0.08)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Month</label>
-                <select value={month} onChange={e => setMonth(Number(e.target.value))} className={styles.select}>
-                  {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Year</label>
-                <select value={year} onChange={e => setYear(Number(e.target.value))} className={styles.select}>
-                  {years.map(y => <option key={y} value={y}>{y}</option>)}
-                </select>
-              </div>
-
-              {/* R21 Statutory Configurations */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>PF Rate (%)</label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={pfPct}
-                  onChange={e => setPfPct(Number(e.target.value))}
-                  className={styles.select}
-                  style={{ width: '80px' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>ESI Rate (%)</label>
-                <input
-                  type="number"
-                  step="0.25"
-                  value={esiPct}
-                  onChange={e => setEsiPct(Number(e.target.value))}
-                  className={styles.select}
-                  style={{ width: '80px' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tax Deduction</label>
-                <select value={taxPct} onChange={e => setTaxPct(e.target.value)} className={styles.select}>
-                  <option value="auto">Auto Bracket (5% &gt;50k)</option>
-                  <option value="0">0% (Exempt)</option>
-                  <option value="5">Flat 5%</option>
-                  <option value="10">Flat 10%</option>
-                </select>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-              <button onClick={handleExportProcessedCSV} className={styles.saveBtn} style={{ padding: '0.6rem 1rem', fontSize: '0.875rem', color: '#10b981', borderColor: 'rgba(16,185,129,0.3)', background: 'rgba(16,185,129,0.08)' }}>
-                📥 Export CSV
-              </button>
-              <button onClick={handleSaveAll} className={styles.runBtn}>
-                💾 Save All Payroll ({summaries.length - saved.size} unsaved)
-              </button>
-            </div>
-          </div>
-
-          {/* Summary Totals Cards */}
-          <div className={styles.totalsGrid} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
-            <div className={styles.totalCard}>
-              <span className={styles.totalLabel}>👥 Total Employees</span>
-              <span className={styles.totalValue}>{summaries.length}</span>
-            </div>
-            <div className={styles.totalCard} style={{ borderColor: 'rgba(99,102,241,0.3)' }}>
-              <span className={styles.totalLabel}>💼 Total Gross</span>
-              <span className={styles.totalValue} style={{ color: '#a5b4fc' }}>{fmt(totalGross)}</span>
-            </div>
-            <div className={styles.totalCard} style={{ borderColor: 'rgba(239,68,68,0.3)' }}>
-              <span className={styles.totalLabel}>📉 Total Deductions</span>
-              <span className={styles.totalValue} style={{ color: '#f87171' }}>-{fmt(totalDeductions)}</span>
-              <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>PF: {fmt(totalPF)} • ESI: {fmt(totalESI)} • Tax: {fmt(totalTax)}</span>
-            </div>
-            <div className={styles.totalCard} style={{ borderColor: 'rgba(16,185,129,0.3)' }}>
-              <span className={styles.totalLabel}>✅ Net Payable</span>
-              <span className={styles.totalValue} style={{ color: '#10b981' }}>{fmt(totalNet)}</span>
-            </div>
-          </div>
-
-          {/* Payroll Processing Table */}
-          <div className={styles.tableCard} style={{ overflowX: 'auto' }}>
-            {loading ? (
-              <div className={styles.loadingState}>Computing payroll for {MONTHS[month - 1]} {year}...</div>
-            ) : summaries.length === 0 ? (
-              <div className={styles.loadingState}>No active employees found.</div>
-            ) : (
-              <table className={styles.table} style={{ minWidth: '1100px' }}>
-                <thead>
-                  <tr>
-                    <th>Employee</th>
-                    <th>Gross</th>
-                    <th style={{ textAlign: 'center' }}>Att (P/A/H)</th>
-                    <th style={{ textAlign: 'right' }}>Abs/Half Ded.</th>
-                    <th style={{ textAlign: 'right' }}>PF (12%)</th>
-                    <th style={{ textAlign: 'right' }}>ESI (1.75%)</th>
-                    <th style={{ textAlign: 'right' }}>Tax</th>
-                    <th style={{ textAlign: 'right' }}>Total Ded.</th>
-                    <th style={{ textAlign: 'right' }}>Net Payable</th>
-                    <th style={{ textAlign: 'center' }}>Status</th>
-                    <th style={{ textAlign: 'center' }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summaries.map(s => {
-                    const attDed = s.absent_deduction + s.half_day_deduction;
-                    const isSaved = saved.has(s.employee_id);
-                    const isSaving = saving === s.employee_id;
-                    const rate = s.present_days > 0 ? Math.round((s.present_days / s.working_days) * 100) : 0;
-
-                    return (
-                      <tr key={s.employee_id} className={isSaved ? styles.savedRow : ''}>
-                        <td>
-                          <div className={styles.empName}>{s.name}</div>
-                          <div className={styles.empRole}>{s.role} {s.department ? `• ${s.department}` : ''}</div>
-                        </td>
-                        <td className={styles.moneyCell}>{fmt(s.salary)}</td>
-                        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                          <span className={styles.attBadge} style={{ color: '#10b981', background: 'rgba(16,185,129,0.1)' }}>{s.present_days}P</span>{' '}
-                          <span className={styles.attBadge} style={{ color: '#ef4444', background: 'rgba(239,68,68,0.1)' }}>{s.absent_days}A</span>{' '}
-                          <span className={styles.attBadge} style={{ color: '#f59e0b', background: 'rgba(245,158,11,0.1)' }}>{s.half_days}H</span>
-                        </td>
-                        <td className={styles.deductionCell} style={{ textAlign: 'right' }}>
-                          {attDed > 0 ? `-${fmt(attDed)}` : '—'}
-                        </td>
-                        <td className={styles.deductionCell} style={{ textAlign: 'right', color: '#c084fc' }}>
-                          {s.pf_deduction > 0 ? `-${fmt(s.pf_deduction)}` : '—'}
-                        </td>
-                        <td className={styles.deductionCell} style={{ textAlign: 'right', color: '#38bdf8' }}>
-                          {s.esi_deduction > 0 ? `-${fmt(s.esi_deduction)}` : '—'}
-                        </td>
-                        <td className={styles.deductionCell} style={{ textAlign: 'right', color: '#fbbf24' }}>
-                          {s.tax_deduction > 0 ? `-${fmt(s.tax_deduction)}` : '—'}
-                        </td>
-                        <td className={styles.deductionCell} style={{ textAlign: 'right', fontWeight: 600 }}>
-                          {s.total_deductions > 0 ? `-${fmt(s.total_deductions)}` : '—'}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <span className={styles.netSalary}>{fmt(s.net_salary)}</span>
-                          <div className={styles.miniBar} style={{ marginLeft: 'auto' }}>
-                            <div className={styles.miniBarFill} style={{ width: `${rate}%` }} />
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <span className={styles.statusBadge} style={isSaved ? { color: '#10b981', background: 'rgba(16,185,129,0.1)' } : { color: '#94a3b8', background: 'rgba(255,255,255,0.05)' }}>
-                            {isSaved ? '✅ Generated' : '⏳ Draft'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <button
-                            className={styles.saveBtn}
-                            onClick={() => handleSave(s)}
-                            disabled={isSaving}
-                          >
-                            {isSaving ? '...' : isSaved ? '↻ Re-run' : '💾 Save'}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </>
-      )}
-
-      {/* R11: Payroll History Tab View */}
-      {activeTab === 'history' && (
-        <>
-          {/* History Controls */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', background: 'rgba(255,255,255,0.03)', padding: '16px 20px', borderRadius: '12px', marginBottom: '20px', border: '1px solid rgba(255,255,255,0.08)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Filter Period</label>
-                <select
-                  value={historyPeriodFilter}
-                  onChange={e => setHistoryPeriodFilter(e.target.value)}
-                  className={styles.select}
-                  style={{ minWidth: '160px' }}
-                >
-                  <option value="all">All Periods</option>
-                  {uniqueHistoryPeriods.map(p => {
-                    const [mNum, yNum] = p.split('-');
-                    return (
-                      <option key={p} value={p}>
-                        {MONTHS[Number(mNum) - 1]} {yNum}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Search Employee / Dept</label>
-                <input
-                  type="text"
-                  placeholder="Search name or department..."
-                  value={historySearch}
-                  onChange={e => setHistorySearch(e.target.value)}
-                  className={styles.select}
-                  style={{ minWidth: '220px' }}
-                />
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-              <button onClick={handleExportHistoryCSV} className={styles.saveBtn} style={{ padding: '0.6rem 1rem', fontSize: '0.875rem', color: '#10b981', borderColor: 'rgba(16,185,129,0.3)', background: 'rgba(16,185,129,0.08)' }}>
-                📥 Export History CSV
-              </button>
-            </div>
-          </div>
-
-          {/* History KPI Cards */}
-          <div className={styles.totalsGrid} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
-            <div className={styles.totalCard}>
-              <span className={styles.totalLabel}>📜 Total Processed Records</span>
-              <span className={styles.totalValue}>{filteredHistory.length}</span>
-            </div>
-            <div className={styles.totalCard} style={{ borderColor: 'rgba(99,102,241,0.3)' }}>
-              <span className={styles.totalLabel}>💼 Historic Gross Total</span>
-              <span className={styles.totalValue} style={{ color: '#a5b4fc' }}>
-                {fmt(filteredHistory.reduce((acc, r) => acc + (r.gross_salary || 0), 0))}
-              </span>
-            </div>
-            <div className={styles.totalCard} style={{ borderColor: 'rgba(16,185,129,0.3)' }}>
-              <span className={styles.totalLabel}>✅ Historic Net Disbursed</span>
-              <span className={styles.totalValue} style={{ color: '#10b981' }}>
-                {fmt(filteredHistory.reduce((acc, r) => acc + (r.net_salary || 0), 0))}
-              </span>
-            </div>
-          </div>
-
-          {/* History Table */}
-          <div className={styles.tableCard} style={{ overflowX: 'auto' }}>
-            {historyLoading ? (
-              <div className={styles.loadingState}>Loading payroll history...</div>
-            ) : filteredHistory.length === 0 ? (
-              <div className={styles.loadingState}>No historical payroll runs found.</div>
-            ) : (
-              <table className={styles.table} style={{ minWidth: '1000px' }}>
-                <thead>
-                  <tr>
-                    <th>Period</th>
-                    <th>Employee</th>
-                    <th>Department</th>
-                    <th style={{ textAlign: 'right' }}>Gross Salary</th>
-                    <th style={{ textAlign: 'right' }}>Total Deductions</th>
-                    <th style={{ textAlign: 'right' }}>Net Disbursed</th>
-                    <th style={{ textAlign: 'center' }}>Status</th>
-                    <th>Generated By</th>
-                    <th style={{ textAlign: 'center' }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredHistory.map(run => {
-                    const totalDed = (run.gross_salary || 0) - (run.net_salary || 0);
-                    return (
-                      <tr key={run.id || `${run.employee_id}-${run.period_month}-${run.period_year}`}>
-                        <td>
-                          <div style={{ fontWeight: 600, color: '#818cf8' }}>
-                            {MONTHS[run.period_month - 1]} {run.period_year}
-                          </div>
-                          {run.generated_at && (
-                            <div style={{ fontSize: '0.7rem', color: '#64748b' }}>
-                              {new Date(run.generated_at).toLocaleDateString('en-IN')}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <div className={styles.empName}>{run.employees?.name || 'Employee'}</div>
-                          <div className={styles.empRole}>{run.employees?.role || ''}</div>
-                        </td>
-                        <td className={styles.deptCell}>{run.employees?.department || '—'}</td>
-                        <td className={styles.moneyCell} style={{ textAlign: 'right' }}>
-                          {fmt(run.gross_salary)}
-                        </td>
-                        <td className={styles.deductionCell} style={{ textAlign: 'right' }}>
-                          {totalDed > 0 ? `-${fmt(totalDed)}` : '₹ 0'}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <span className={styles.netSalary}>{fmt(run.net_salary)}</span>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <span className={styles.statusBadge} style={{ color: '#10b981', background: 'rgba(16,185,129,0.1)' }}>
-                            ✅ {run.status || 'Generated'}
-                          </span>
-                        </td>
-                        <td style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
-                          👤 {run.generated_by || 'System'}
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          {run.id && (
-                            <button
-                              onClick={() => handleDeleteHistoryRun(run.id!)}
-                              style={{
-                                background: 'rgba(239,68,68,0.1)',
-                                border: '1px solid rgba(239,68,68,0.25)',
-                                color: '#ef4444',
-                                padding: '4px 8px',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                fontSize: '0.75rem'
-                              }}
-                            >
-                              Delete
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </>
-      )}
+    <div className={s.page}>
+      <PageHeader group="People" title="Payroll" help="Works out each salary from attendance and approved leave, then keeps a record." actions={tab === 'run' && canRun && <button type="button" className={`${s.btn} ${s.main}`} disabled={!!busy || loading || !todo.length} onClick={() => void save(todo)}>{busy || (todo.length ? `Save ${todo.length} ${todo.length === 1 ? 'salary' : 'salaries'}` : 'All saved')}</button>} />
+      <Tabs label="Payroll sections" value={tab} onChange={setTab} items={[['run', 'Monthly salary'], ['history', 'Saved records']]} />
+      {error && <Note tone="bad">{error} <button type="button" className={s.link} onClick={() => void load()}>Try again</button></Note>}
+      {tab === 'run' ? <>
+        <section className={s.panel} aria-label="Month and rates"><div className={s.form}>
+          <Field label="Month"><select value={month} onChange={(e) => setMonth(Number(e.target.value))}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select></Field>
+          <Field label="Year"><select value={year} onChange={(e) => setYear(Number(e.target.value))}>{[-2, -1, 0, 1].map((d) => now.getFullYear() + d).map((y) => <option key={y}>{y}</option>)}</select></Field>
+          <Field label="PF, employee share (%)"><input type="number" min="0" max="20" step="0.5" value={pfPct} onChange={(e) => setPfPct(n(e.target.value))} /></Field>
+          <Field label="PF is worked out on"><select value={pfCeiling ? '1' : ''} onChange={(e) => setPfCeiling(!!e.target.value)}><option value="">The full salary earned</option><option value="1">At most ₹15,000</option></select></Field>
+          <Field label="ESI, employee share (%)" hint={`Only for salaries up to ${rupees(ESI_WAGE_LIMIT)}`}><input type="number" min="0" max="5" step="0.05" value={esiPct} onChange={(e) => setEsiPct(n(e.target.value))} /></Field>
+          <Field label="Income tax (%)" hint="One flat rate for everyone. Leave 0 if your accountant works out TDS."><input type="number" min="0" max="40" step="0.5" value={taxPct} onChange={(e) => setTaxPct(n(e.target.value))} /></Field>
+        </div></section>
+        {early && !loading && <Note tone="warn">{MONTHS[month - 1]} {year} is not over. Days without attendance count as unpaid, so save the salaries after the last day is marked.</Note>}
+        {!early && unmarked.length > 0 && <Note tone="warn">{unmarked.length} {unmarked.length === 1 ? 'person has' : 'people have'} days with no attendance. Those days are unpaid until you mark them.</Note>}
+        {noPay.length > 0 && <Note tone="warn">No salary is set for {noPay.slice(0, 3).map((r) => r.name).join(', ')}{noPay.length > 3 ? ` and ${noPay.length - 3} others` : ''}. Add it on the employee’s page.</Note>}
+        {!loading && <Kpis items={[{ label: 'People', value: rows.length, meta: `${rows.filter((r) => r.existing_run).length} saved` }, { label: 'Monthly salaries', value: rupees(total('salary')) }, { label: 'Deductions', value: rupees(total('total_deductions')), meta: `PF ${rupees(total('pf_deduction'))}, ESI ${rupees(total('esi_deduction'))}` }, { label: 'To pay', value: rupees(total('net_salary')) }]} />}
+        {loading ? <p className={s.muted} role="status">Working out salaries…</p> : <DataTable label="Monthly salary" lead={<span className={s.count}>Open a person to print a payslip.</span>}
+          tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV(`Payroll_${MONTHS[month - 1]}_${year}`, ['Employee', 'Role', 'Department', 'Monthly salary', 'Worked', 'Paid leave', 'Unpaid', 'Half days', 'Cut for days', `PF ${pfPct}%`, `ESI ${esiPct}%`, 'Income tax', 'Total deductions', 'Net salary', 'Status'], shown.map((r) => [r.name, roleLabel(r.role), r.department || '', r.salary, r.present_days, r.leave_days, r.absent_days, r.half_days, r.absent_deduction + r.half_day_deduction, r.pf_deduction, r.esi_deduction, r.tax_deduction, r.total_deductions, r.net_salary, r.existing_run ? (changed(r as EmployeePayrollSummary) ? 'Changed since saved' : 'Saved') : 'Not saved']))}>Export CSV</button>} rows={rows.map((r) => ({ ...r, id: r.employee_id })) as Row[]} onOpen={(r) => setOpen(rows.find((x) => x.employee_id === r.employee_id) || null)} empty="No active employees." cols={[{ label: 'Employee', cell: (r) => r.name }, { label: 'Salary', right: true, cell: (r) => (r.salary ? rupees(r.salary) : 'Not set') }, { label: 'Worked', right: true, cell: (r) => r.present_days }, { label: 'Leave', right: true, cell: (r) => r.leave_days }, { label: 'Unpaid', right: true, cell: (r) => r.absent_days }, { label: 'Cut for days', right: true, cell: (r) => rupees(r.absent_deduction + r.half_day_deduction) }, { label: `PF ${pfPct}%`, right: true, cell: (r) => rupees(r.pf_deduction) }, { label: `ESI ${esiPct}%`, right: true, cell: (r) => rupees(r.esi_deduction) }, { label: 'Net salary', right: true, cell: (r) => <b>{rupees(r.net_salary)}</b> }, { label: 'Status', cell: (r) => { const c = changed(r as EmployeePayrollSummary); return <StatusBadge status={r.existing_run ? (c ? 'Changed' : 'Saved') : 'Not saved'} variant={r.existing_run ? (c ? 'warning' : 'success') : 'neutral'} />; } }]} />}
+      </> : <>
+        {loading ? <p className={s.muted} role="status">Loading…</p> : <DataTable label="Saved salary records" rows={runs as unknown as Row[]}
+          tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV('payroll-records', ['Month', 'Employee', 'Department', 'Salary', 'Unpaid days', 'Cut for days', 'PF', 'ESI', 'Tax', 'Net salary', 'Saved by'], shown.map((r) => [title(`${r.period_year}-${r.period_month}`), r.employees?.name || '', r.employees?.department || '', r.gross_salary, r.absent_days, n(r.absent_deduction) + n(r.half_day_deduction), n(r.pf_deduction), n(r.esi_deduction), n(r.tax_deduction), r.net_salary, r.generated_by || '']))}>Export CSV</button>} onOpen={(r) => setRun(r as unknown as PayrollRun)} empty="No salary has been saved yet." cols={[{ label: 'Employee', cell: (r) => r.employees?.name || 'Former employee' }, { label: 'Month', cell: (r) => title(`${r.period_year}-${r.period_month}`) }, { label: 'Department', cell: (r) => r.employees?.department || '–' }, { label: 'Salary', right: true, cell: (r) => rupees(r.gross_salary) }, { label: 'Deductions', right: true, cell: (r) => rupees(n(r.gross_salary) - n(r.net_salary)) }, { label: 'Net salary', right: true, cell: (r) => <b>{rupees(r.net_salary)}</b> }]} />}
+      </>}
+      {open && <Drawer title={open.name} sub={`${MONTHS[month - 1]} ${year}`} onClose={() => setOpen(null)} footer={<><button type="button" className={s.btn} onClick={() => print({ ...fromSummary(open, month, year), final: !!open.existing_run && !changed(open) })}>Print payslip</button>{canRun && open.salary > 0 && (!open.existing_run || changed(open)) && <button type="button" className={`${s.btn} ${s.main}`} disabled={!!busy} onClick={() => void save([open])}>{open.existing_run ? 'Save the new amount' : 'Save salary'}</button>}</>}>
+        {changed(open) && <Note tone="warn">Saved as {rupees(open.existing_run!.net_salary)}. Attendance, leave or rates have changed since then.</Note>}{n(open.unmarked_days) > 0 && <Note tone="warn">{open.unmarked_days} days have no attendance and count as unpaid.</Note>}{facts(fromSummary(open, month, year))}
+        <p className={s.muted}>One day is the monthly salary divided by {open.working_days}: {rupees(open.daily_rate, 2)}.</p></Drawer>}
+      {run && <Drawer title={run.employees?.name || 'Former employee'} sub={title(`${run.period_year}-${run.period_month}`)} onClose={() => setRun(null)} footer={<>{roleIn(me.role, 'HR_MANAGER') && <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void remove(run)}>Delete</button>}<button type="button" className={`${s.btn} ${s.main}`} onClick={() => print(fromRun(run))}>Print payslip</button></>}>{facts(fromRun(run))}{run.generated_by && <p className={s.muted}>Saved by {run.generated_by}.</p>}</Drawer>}
     </div>
   );
 }
-

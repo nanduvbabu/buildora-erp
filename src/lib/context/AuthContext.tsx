@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { AppUser } from '@/lib/services/userService';
 import { loginWithEmail } from '@/lib/services/authService';
@@ -21,76 +21,51 @@ export interface LoginOptions {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const devAdmin: AppUser = {
-  id: 'dev-admin-id',
-  employee_id: 'dev-emp-id',
-  email: 'admin@sandune.com',
-  role: 'SUPER_ADMIN',
-  status: 'Active',
-  employees: {
-    id: 'dev-emp-id',
-    name: 'Kebin B Jacob',
-    role: 'System Administrator',
-    department: 'Management',
-    status: 'Active'
-  }
-};
+/** Only a copy for a quick first paint. The session and the database decide who the person is. */
+const KEY = 'buildora_auth_user';
+const remember = (u: AppUser | null) => { try { if (u) localStorage.setItem(KEY, JSON.stringify(u)); else localStorage.removeItem(KEY); localStorage.removeItem('sandune_auth_user'); } catch { /* storage is blocked */ } };
+const recall = (): AppUser | null => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; } };
+
+/** The person behind the current session: a user, null when signed out or suspended, or undefined when the answer is unknown (offline). */
+async function whoAmI(): Promise<AppUser | null | undefined> {
+  const { data: { session }, error: sErr } = await supabase.auth.getSession();
+  if (sErr) return undefined;
+  if (!session) return null;
+  const { data, error } = await supabase.from('app_users').select('*, employees(*)').eq('auth_id', session.user.id).maybeSingle();
+  if (error) return undefined;
+  if (!data || (data.status || 'Active') !== 'Active') return null;
+  return { ...data, employees: Array.isArray(data.employees) ? data.employees[0] : data.employees } as AppUser;
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<AppUser | null>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('sandune_auth_user');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return null;
-  });
-  const [loading, setLoading] = useState(false);
+  const [user, setUser] = useState<AppUser | null>(null);
+  const [loading, setLoading] = useState(true);
   const router = useRouter();
   const pathname = usePathname();
 
-  useEffect(() => {
-    // Check for saved user on mount
-    const savedUser = localStorage.getItem('sandune_auth_user');
-    if (savedUser) {
-      try {
-        setUser(JSON.parse(savedUser));
-      } catch (e) {
-        localStorage.removeItem('sandune_auth_user');
-      }
-    }
-    setLoading(false);
+  const refreshUser = useCallback(async () => {
+    const me = await whoAmI().catch(() => undefined);
+    if (me === undefined) return;
+    setUser(me);
+    remember(me);
+    if (!me) await supabase.auth.signOut().catch(() => {});
   }, []);
 
-  const refreshUser = async () => {
-    if (!user?.email) return;
-    try {
-      const { data } = await supabase
-        .from('app_users')
-        .select('*, employees(*)')
-        .eq('email', user.email)
-        .single();
-        
-      if (data) {
-        setUser(data as AppUser);
-        localStorage.setItem('sandune_auth_user', JSON.stringify(data));
-      }
-    } catch (e) {
-      console.error('Failed to refresh user:', e);
-    }
-  };
+  useEffect(() => {
+    let live = true;
+    const saved = recall();
+    queueMicrotask(() => { if (live && saved) { setUser(saved); setLoading(false); } });
+    void refreshUser().finally(() => { if (live) setLoading(false); });
+    // Signing out in another tab signs this one out too.
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => { if (event === 'SIGNED_OUT' && live) { setUser(null); remember(null); } }) || {};
+    return () => { live = false; sub?.subscription?.unsubscribe(); };
+  }, [refreshUser]);
 
   useEffect(() => {
-    // Route protection
-    if (!loading) {
-      const isLoginPage = pathname === '/login';
-      if (!user && !isLoginPage && process.env.NODE_ENV === 'production') {
-        router.push('/login');
-      } else if (user && isLoginPage) {
-        router.push('/');
-      }
-    }
+    if (loading) return;
+    const isLoginPage = pathname === '/login';
+    if (!user && !isLoginPage) router.replace('/login');
+    else if (user && isLoginPage) router.replace('/');
   }, [user, loading, pathname, router]);
 
   const login = async (email: string, password?: string, options?: LoginOptions) => {
@@ -103,28 +78,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
     setUser(appUser);
-    localStorage.setItem('sandune_auth_user', JSON.stringify(appUser));
+    remember(appUser);
     router.push('/');
   };
 
   const logout = async () => {
     setUser(null);
-    localStorage.removeItem('sandune_auth_user');
-    await supabase.auth.signOut();
-    router.push('/login');
+    remember(null);
+    await supabase.auth.signOut().catch(() => {});
+    // A full load clears everything the last person had on screen.
+    window.location.assign('/login');
   };
 
-  return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser }}>
-      {loading ? (
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', background: '#0f172a', color: 'white' }}>
-          Loading...
-        </div>
-      ) : (
-        children
-      )}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={{ user, loading, login, logout, refreshUser }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
@@ -132,15 +98,10 @@ export function useAuth() {
   if (context === undefined) {
     if (process.env.NODE_ENV === 'test') {
       return {
-        user: { id: 'test-user-id', email: 'admin@buildora.test' },
-        appUser: { id: 'test-app-user-id', email: 'admin@buildora.test', role: 'SUPER_ADMIN', status: 'Active' },
-        employee: { id: 'test-emp-id', name: 'Test Admin', email: 'admin@buildora.test', role: 'Admin' },
-        role: 'SUPER_ADMIN',
-        permissions: [],
+        user: { id: 'test-user-id', email: 'admin@buildora.test', role: 'SUPER_ADMIN', status: 'Active', employees: { id: 'test-emp-id', name: 'Test Admin' } },
         loading: false,
-        hasPermission: () => true,
-        login: async () => ({ error: null }),
-        logout: async () => {},
+        login: async () => {},
+        logout: () => {},
         refreshUser: async () => {},
       } as unknown as AuthContextType;
     }

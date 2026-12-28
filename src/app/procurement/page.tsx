@@ -1,592 +1,149 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
-import { getPurchaseOrders, createPurchaseOrder, updatePurchaseOrder, deletePurchaseOrder, PurchaseOrder, POLineItem } from '@/lib/services/resourceService';
-import { getVendors, Vendor } from '@/lib/services/crmService';
-import { getProjects, Project } from '@/lib/services/projectService';
-import styles from '../expenses/expenses.module.css';
-import { getCompanySettings } from '@/lib/services/settingsService';
+import { useEffect, useState } from 'react';
+import { Plus, Printer, Trash2 } from 'lucide-react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { createPurchaseOrder, deletePurchaseOrder, getPurchaseOrders, updatePurchaseOrder, type POLineItem, type PurchaseOrder } from '@/lib/services/resourceService';
+import { nextDocNumber } from '@/lib/services/taxAndApprovalService';
+import { getCompanySettings, type CompanySettings } from '@/lib/services/settingsService';
+import { exportToCSV } from '@/lib/utils/csvExport';
+import { printHtml, printPage, rs } from '@/lib/utils/print'; // printHtml escapes every typed value
+import { todayLocal } from '@/lib/utils/dates';
+import { friendlyError } from '@/lib/utils/errors';
+import { roleIn } from '@/lib/utils/roles';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { useRows, type Row } from '@/features/data';
+import { DataTable, Drawer, Facts, Field, Kpis, Note, rupees, showDate, useMe } from '@/features/ui';
+import { useOpenNew } from '@/lib/ui/useOpenNew';
+import s from '@/features/features.module.css';
+
+/** The same steps the database allows. */
+const NEXT: Record<string, [string, string][]> = {
+  Draft: [['Pending Approval', 'Send for approval'], ['Cancelled', 'Cancel order']],
+  'Pending Approval': [['Approved', 'Approve'], ['Draft', 'Return to draft']],
+  Approved: [['Ordered', 'Mark as ordered'], ['Cancelled', 'Cancel order']],
+  Ordered: [['Received', 'All received'], ['Partially Received', 'Part received'], ['Cancelled', 'Cancel order']],
+  'Partially Received': [['Received', 'All received'], ['Partially Received', 'Update quantities']],
+  Received: [['Paid', 'Mark as paid'], ['Cancelled', 'Cancel order']],
+  Paid: [['Cancelled', 'Void']], Cancelled: [],
+};
+const UNITS = ['nos', 'bags', 'MT', 'kg', 'cum', 'sqm', 'rmt', 'litre', 'hours', 'days', 'lump sum'];
+const n = (v: unknown) => Number(v || 0);
+const lineTotal = (l: POLineItem) => Math.round(n(l.quantity) * n(l.unit_price) * 100) / 100;
+const subtotal = (l: POLineItem[] | null | undefined) => (l || []).reduce((a, x) => a + lineTotal(x), 0);
+const isLate = (p: PurchaseOrder) => !!p.expected_delivery && ['Approved', 'Ordered', 'Partially Received'].includes(p.status) && p.expected_delivery < todayLocal();
+type Form = Pick<PurchaseOrder, 'po_number' | 'vendor_id' | 'order_date'> & { id?: string; project_id: string; expected_delivery: string; gst: string; tax_amount: string; freight_amount: string; discount_amount: string; lines: POLineItem[] };
+const emptyLine = (): POLineItem => ({ description: '', quantity: 1, unit_price: 0, unit: 'nos', cost_code_id: '' });
 
 export default function ProcurementPage() {
-  const [pos, setPos] = useState<PurchaseOrder[]>([]);
-  const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [companySettings, setCompanySettings] = useState<any>({});
+  const me = useMe();
+  const vendors = useRows({ table: 'vendors', order: 'name', asc: true });
+  const projects = useRows({ table: 'projects', select: 'id, name, location', order: 'name', asc: true });
+  const codes = useRows({ table: 'cost_codes', select: 'id, code, name', order: 'code', asc: true, eq: { is_active: 'true' } });
+  const materials = useRows({ table: 'materials', select: 'id, item_name, unit', order: 'item_name', asc: true });
+  const [orders, setOrders] = useState<PurchaseOrder[] | null>(null);
+  const [error, setError] = useState('');
+  const [company, setCompany] = useState<CompanySettings>({});
   
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [previewPO, setPreviewPO] = useState<PurchaseOrder | null>(null);
-  const [saving, setSaving] = useState(false);
-  
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    po_number: '',
-    vendor_id: '',
-    project_id: '',
-    order_date: new Date().toISOString().split('T')[0],
-    expected_delivery: '',
-    status: 'Draft',
-    tax_amount: 0,
-    freight_amount: 0,
-    discount_amount: 0
-  });
-  
-  const [lineItems, setLineItems] = useState<POLineItem[]>([]);
+  const [open, setOpen] = useState<PurchaseOrder | null>(null);
+  const [got, setGot] = useState<number[] | null>(null);
+  const [form, setForm] = useState<Form | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  const load = async () => { try { setOrders(await getPurchaseOrders()); setError(''); } catch (e) { setOrders([]); setError(friendlyError(e)); } };
+  useEffect(() => { queueMicrotask(() => void load()); void getCompanySettings().then(setCompany).catch(() => {}); }, []);
 
-  async function loadData() {
-    setLoading(true);
+  const live = (orders || []).filter((p) => !['Draft', 'Cancelled'].includes(p.status));
+  const mine = (p: PurchaseOrder) => !!p.created_by && p.created_by === me.authId;
+
+  const start = async (p?: PurchaseOrder) => {
+    if (p) { setOpen(null); setForm({ id: p.id, po_number: p.po_number, vendor_id: p.vendor_id, project_id: p.project_id || '', order_date: p.order_date, expected_delivery: p.expected_delivery || '', gst: '', tax_amount: String(p.tax_amount || 0), freight_amount: String(p.freight_amount || 0), discount_amount: String(p.discount_amount || 0), lines: (p.line_items || []).length ? p.line_items!.map((l) => ({ ...l })) : [emptyLine()] }); return; }
+    setForm({ po_number: '', vendor_id: '', project_id: '', order_date: todayLocal(), expected_delivery: '', gst: '18', tax_amount: '0', freight_amount: '0', discount_amount: '0', lines: [emptyLine()] });
+    try { const num = await nextDocNumber('purchase_orders', 'PO'); setForm((f) => f && { ...f, po_number: f.po_number || num }); } catch (e) { showError(e, 'No order number could be suggested'); }
+  };
+  const setLine = (i: number, patch: Partial<POLineItem>) => setForm((f) => f && { ...f, lines: f.lines.map((l, k) => (k === i ? { ...l, ...patch } : l)) });
+  const sums = (f: Form) => { const sub = subtotal(f.lines); const base = Math.max(0, sub - n(f.discount_amount) + n(f.freight_amount)); const tax = f.gst === '' ? n(f.tax_amount) : Math.round(base * n(f.gst)) / 100; return { sub, tax, total: Math.round((base + tax) * 100) / 100 }; };
+
+  const save = async (send: boolean) => {
+    if (!form || busy) return; const f = form; const lines = f.lines.filter((l) => l.description.trim() || n(l.unit_price));
+    const bad = !f.vendor_id ? 'Choose a vendor' : !f.po_number.trim() ? 'Enter an order number' : !lines.length ? 'Add at least one item' : lines.some((l) => !l.description.trim()) ? 'Every line needs an item name' : lines.some((l) => !(n(l.quantity) > 0)) ? 'Every quantity must be more than zero' : lines.some((l) => n(l.unit_price) < 0) ? 'A rate cannot be negative' : f.expected_delivery && f.expected_delivery < f.order_date ? 'Delivery cannot be before the order date' : n(f.discount_amount) > subtotal(lines) ? 'The discount is more than the items' : '';
+    if (bad) return notify(bad, 'bad');
+    setBusy(true); const t = sums({ ...f, lines });
+    const body: Partial<PurchaseOrder> = { po_number: f.po_number.trim(), vendor_id: f.vendor_id, project_id: f.project_id || null, order_date: f.order_date, expected_delivery: f.expected_delivery || null, tax_amount: t.tax, freight_amount: n(f.freight_amount), discount_amount: n(f.discount_amount), total_amount: t.total, line_items: lines.map((l) => ({ ...l, description: l.description.trim(), quantity: n(l.quantity), unit_price: n(l.unit_price), cost_code_id: l.cost_code_id || undefined, material_id: materials.rows.find((m) => m.item_name.toLowerCase() === l.description.trim().toLowerCase())?.id })), status: send ? 'Pending Approval' : 'Draft' };
+    try { if (f.id) await updatePurchaseOrder(f.id, body); else await createPurchaseOrder(body); notify(`Order ${f.po_number} ${send ? 'sent for approval' : 'saved as a draft'}`); setForm(null); await load(); } catch (e) { showError(e, 'The order was not saved'); } finally { setBusy(false); }
+  };
+  const move = async (p: PurchaseOrder, next: string, label: string) => {
+    if (busy) return;
+    if (next === 'Partially Received' && !got) { setGot((p.line_items || []).map((l) => n(l.received))); return; }
+    if (next === 'Cancelled' && !(await askConfirm(`${label}: ${p.po_number}?`, { action: label, danger: true, body: 'The cost is taken back out of the project, and received stock is reduced.' }))) return;
+    setBusy(true);
     try {
-      const [posData, vData, pData, settingsData] = await Promise.all([
-        getPurchaseOrders(),
-        getVendors(),
-        getProjects(),
-        getCompanySettings()
-      ]);
-      setPos(posData);
-      setVendors(vData);
-      setProjects(pData);
-      setCompanySettings(settingsData);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  const subtotal = useMemo(() => {
-    return lineItems.reduce((acc, item) => acc + (Number(item.quantity || 0) * Number(item.unit_price || 0)), 0);
-  }, [lineItems]);
-
-  const computedTotal = useMemo(() => {
-    return subtotal + Number(form.tax_amount || 0) + Number(form.freight_amount || 0) - Number(form.discount_amount || 0);
-  }, [subtotal, form.tax_amount, form.freight_amount, form.discount_amount]);
-
-  const generatePONumber = () => {
-    const year = new Date().getFullYear();
-    const prefix = `PO-${year}-`;
-    const currentYearPOs = pos.filter(p => p.po_number?.toUpperCase().startsWith(prefix));
-    if (currentYearPOs.length === 0) return `${prefix}001`;
-    
-    const maxNum = currentYearPOs.reduce((max, p) => {
-      const parts = p.po_number.split('-');
-      if (parts.length >= 3) {
-        const numPart = parseInt(parts[2], 10);
-        if (!isNaN(numPart) && numPart > max) return numPart;
-      }
-      return max;
-    }, 0);
-    
-    return `${prefix}${(maxNum + 1).toString().padStart(3, '0')}`;
+      const reached = await updatePurchaseOrder(p.id!, { status: next, ...(got && next === 'Partially Received' ? { line_items: (p.line_items || []).map((l, i) => ({ ...l, received: Math.min(n(l.quantity), Math.max(0, got[i])) })) } : {}) });
+      if (reached === next) notify(`Order ${p.po_number} is now ${next.toLowerCase()}`, 'good', next === 'Received' ? 'Stock and project cost are updated.' : undefined); else notify('Your approval is saved', 'good', 'This amount also needs another approver.');
+      setOpen(null); setGot(null); window.dispatchEvent(new Event('buildora:changed')); await load();
+    } catch (e) { showError(e, `Could not ${label.toLowerCase()}`); } finally { setBusy(false); }
+  };
+  const remove = async (p: PurchaseOrder) => { if (!(await askConfirm(`Delete draft ${p.po_number}?`, { action: 'Delete', danger: true, body: 'This cannot be undone.' }))) return; try { await deletePurchaseOrder(p.id!); notify(`Order ${p.po_number} deleted`); setOpen(null); await load(); } catch (e) { showError(e, 'The order was not deleted'); } };
+  const print = (p: PurchaseOrder) => {
+    const v = vendors.rows.find((x) => x.id === p.vendor_id) as Row | undefined; const site = projects.rows.find((x) => x.id === p.project_id);
+    printPage(printHtml({ ...company, company_name: company.company_name }, { kind: ['Draft', 'Pending Approval', 'Cancelled'].includes(p.status) ? `Purchase order (${p.status.toLowerCase()})` : 'Purchase order', number: p.po_number, to: { label: 'Vendor', name: v?.name || p.vendors?.name || '', lines: [v?.address, v?.phone, v?.gstin && `GSTIN ${v.gstin}`] }, facts: [['Order date', showDate(p.order_date)], ['Delivery by', p.expected_delivery ? showDate(p.expected_delivery) : ''], ['Deliver to', site ? [site.name, site.location].filter(Boolean).join(', ') : company.address]], columns: [{ label: 'Item' }, { label: 'Quantity', right: true }, { label: 'Rate (Rs)', right: true }, { label: 'Amount (Rs)', right: true }], rows: (p.line_items || []).map((l) => [l.description, `${l.quantity} ${l.unit || ''}`, rs(l.unit_price), rs(lineTotal(l))]), totals: ([['Items', rs(subtotal(p.line_items))], ['Discount', n(p.discount_amount) ? `- ${rs(p.discount_amount)}` : ''], ['Freight', n(p.freight_amount) ? rs(p.freight_amount) : ''], ['GST', n(p.tax_amount) ? rs(p.tax_amount) : ''], ['Total (Rs)', rs(p.total_amount)]] as [string, string][]).filter(([, x]) => x), words: n(p.total_amount) }));
   };
 
-  const openModal = (po?: PurchaseOrder) => {
-    if (po) {
-      setEditingId(po.id!);
-      setForm({
-        po_number: po.po_number,
-        vendor_id: po.vendor_id,
-        project_id: po.project_id || '',
-        order_date: po.order_date,
-        expected_delivery: po.expected_delivery || '',
-        status: po.status,
-        tax_amount: po.tax_amount || 0,
-        freight_amount: po.freight_amount || 0,
-        discount_amount: po.discount_amount || 0
-      });
-      setLineItems(po.line_items || []);
-    } else {
-      setEditingId(null);
-      setForm({
-        po_number: generatePONumber(),
-        vendor_id: '',
-        project_id: '',
-        order_date: new Date().toISOString().split('T')[0],
-        expected_delivery: '',
-        status: 'Draft',
-        tax_amount: 0,
-        freight_amount: 0,
-        discount_amount: 0
-      });
-      setLineItems([{ description: '', quantity: 1, unit_price: 0 }]);
-    }
-    setShowModal(true);
-  };
-
-  const updateLineItem = (index: number, field: keyof POLineItem, value: string | number) => {
-    const updated = [...lineItems];
-    updated[index] = { ...updated[index], [field]: value };
-    setLineItems(updated);
-  };
-
-  const removeLineItem = (index: number) => {
-    setLineItems(lineItems.filter((_, idx) => idx !== index));
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    // Validation
-    if (lineItems.length === 0) {
-      alert("Please add at least one line item.");
-      return;
-    }
-    for (const item of lineItems) {
-      if (!item.description) return alert("Line item description is required.");
-      if (item.quantity <= 0) return alert("Quantities must be positive.");
-      if (item.unit_price < 0) return alert("Unit price cannot be negative.");
-    }
-    if (form.expected_delivery && form.expected_delivery < form.order_date) {
-       // Just a warning for delivery dates, allow if user insists (might be historical)
-       if (!confirm("Expected delivery date is before the order date. Continue?")) return;
-    }
-    
-    // Duplicate check
-    const duplicate = pos.find(p => p.po_number.toLowerCase() === form.po_number.toLowerCase() && p.id !== editingId);
-    if (duplicate) {
-      alert("PO Number already exists. Please choose a unique PO Number.");
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const payload: Partial<PurchaseOrder> = {
-        po_number: form.po_number,
-        vendor_id: form.vendor_id,
-        project_id: form.project_id || null,
-        order_date: form.order_date,
-        expected_delivery: form.expected_delivery || null,
-        status: form.status,
-        total_amount: computedTotal,
-        tax_amount: Number(form.tax_amount || 0),
-        freight_amount: Number(form.freight_amount || 0),
-        discount_amount: Number(form.discount_amount || 0),
-        line_items: lineItems
-      };
-
-      if (editingId) {
-        await updatePurchaseOrder(editingId, payload);
-      } else {
-        await createPurchaseOrder(payload);
-      }
-      setShowModal(false);
-      loadData();
-    } catch (err: any) {
-      alert(err.message || 'Failed to save PO');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDelete = async (id: string, po_number: string) => {
-    if (!confirm(`Are you sure you want to delete PO ${po_number}?`)) return;
-    try {
-      await deletePurchaseOrder(id);
-      loadData();
-    } catch (err: any) {
-      alert(err.message || 'Failed to delete');
-    }
-  };
-
-  const handlePrint = (po: PurchaseOrder) => {
-    const v = vendors.find(v => v.id === po.vendor_id);
-    const p = projects.find(p => p.id === po.project_id);
-    
-    const sub = (po.line_items || []).reduce((acc, item) => acc + (Number(item.quantity||0) * Number(item.unit_price||0)), 0);
-
-    const printHtml = `
-      <html>
-        <head>
-          <title>PO ${po.po_number}</title>
-          <style>
-            body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333; padding: 40px; }
-            h1 { font-size: 28px; color: #111; margin-bottom: 5px; }
-            .header-grid { display: flex; justify-content: space-between; margin-bottom: 40px; }
-            .company-details { font-size: 14px; color: #555; }
-            .po-details { text-align: right; }
-            .po-details p { margin: 4px 0; }
-            .status-badge { display: inline-block; padding: 4px 8px; border-radius: 4px; background: #eee; font-weight: bold; font-size: 14px; }
-            table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
-            th { background: #f8f9fa; border-bottom: 2px solid #ddd; padding: 12px 8px; text-align: left; }
-            td { padding: 12px 8px; border-bottom: 1px solid #ddd; }
-            .num { text-align: right; }
-            .totals { width: 300px; float: right; margin-top: 20px; }
-            .totals table th, .totals table td { padding: 8px; border: none; border-bottom: 1px solid #eee; }
-            .totals table tr:last-child td, .totals table tr:last-child th { border-bottom: none; font-weight: bold; font-size: 18px; border-top: 2px solid #333; }
-            .signatures { margin-top: 80px; display: flex; justify-content: space-between; }
-            .sig-box { width: 200px; border-top: 1px solid #333; padding-top: 5px; text-align: center; }
-          </style>
-        </head>
-        <body>
-          <div class="header-grid">
-            <div class="company-details">
-              <h1>PURCHASE ORDER</h1>
-              <strong>${companySettings?.companyName || 'Company Name'}</strong><br/>
-              ${companySettings?.address || 'Company Address'}<br/>
-              Registration: ${companySettings?.registrationNumber || 'N/A'}
-            </div>
-            <div class="po-details">
-              <span class="status-badge">${po.status}</span>
-              <p><strong>PO Number:</strong> ${po.po_number}</p>
-              <p><strong>Date:</strong> ${po.order_date}</p>
-              <p><strong>Expected Delivery:</strong> ${po.expected_delivery || 'N/A'}</p>
-              <p><strong>Vendor:</strong> ${v?.name || 'N/A'}</p>
-              <p><strong>Project:</strong> ${p?.name || 'N/A'}</p>
-            </div>
-          </div>
-          
-          <table>
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th class="num">Qty</th>
-                <th class="num">Unit Price (INR)</th>
-                <th class="num">Amount (INR)</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${(po.line_items || []).map(item => `
-                <tr>
-                  <td>${item.description}</td>
-                  <td class="num">${item.quantity}</td>
-                  <td class="num">${Number(item.unit_price).toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                  <td class="num">${(Number(item.quantity) * Number(item.unit_price)).toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-
-          <div class="totals">
-            <table>
-              <tr>
-                <th>Subtotal</th>
-                <td class="num">${sub.toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-              </tr>
-              ${po.discount_amount ? `<tr><th>Discount</th><td class="num">- ${Number(po.discount_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr>` : ''}
-              ${po.freight_amount ? `<tr><th>Freight</th><td class="num">${Number(po.freight_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr>` : ''}
-              ${po.tax_amount ? `<tr><th>Tax</th><td class="num">${Number(po.tax_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr>` : ''}
-              <tr>
-                <th>Total (INR)</th>
-                <td class="num">${Number(po.total_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-              </tr>
-            </table>
-          </div>
-
-          <div style="clear: both;"></div>
-
-          <div class="signatures">
-            <div class="sig-box">Prepared By</div>
-            <div class="sig-box">Authorized Signature</div>
-          </div>
-          <script>
-            window.onload = () => { window.print(); }
-          </script>
-        </body>
-      </html>
-    `;
-
-    const printWin = window.open('', '_blank');
-    if (printWin) {
-      printWin.document.open();
-      printWin.document.write(printHtml);
-      printWin.document.close();
-    } else {
-      alert("Please allow popups to print.");
-    }
-  };
-
-  const getStatusColor = (status: string) => {
-    switch(status) {
-      case 'Draft': return { bg: 'rgba(255,255,255,0.05)', color: '#cbd5e1' };
-      case 'Pending Approval': return { bg: 'rgba(234, 179, 8, 0.2)', color: '#fde047' };
-      case 'Approved': return { bg: 'rgba(56, 189, 248, 0.2)', color: '#7dd3fc' };
-      case 'Ordered': return { bg: 'rgba(99,102,241,0.2)', color: '#818cf8' };
-      case 'Partially Received': return { bg: 'rgba(249, 115, 22, 0.2)', color: '#fdba74' };
-      case 'Received': return { bg: 'rgba(16, 185, 129, 0.2)', color: '#6ee7b7' };
-      case 'Paid': return { bg: 'rgba(34, 197, 94, 0.2)', color: '#86efac' };
-      case 'Cancelled': return { bg: 'rgba(239, 68, 68, 0.2)', color: '#fca5a5' };
-      default: return { bg: 'rgba(99,102,241,0.2)', color: '#818cf8' };
-    }
-  };
-
+  const can = me.write && roleIn(me.role, 'PROJECT_MANAGER', 'ENGINEER', 'PURCHASE_HEAD', 'ACCOUNTS_HEAD', 'QS', 'DIRECTOR', 'MD'); const t = form && sums(form); const showForm = form && t;
+  useOpenNew(() => void start(), !!can);
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Procurement</h1>
-          <p className={styles.subtitle}>Manage purchase orders and vendor requisitions</p>
-        </div>
-        <button className={styles.primaryBtn} onClick={() => openModal()}>+ Create PO</button>
-      </header>
+    <div className={s.page}>
+      <PageHeader group="Purchasing" title="Purchase orders" help="Order material, get it approved, and record what arrives. Stock and project cost update by themselves." actions={can && <button type="button" className={`${s.btn} ${s.main}`} onClick={() => void start()}><Plus size={16} aria-hidden /> New order</button>} />
+      {(error || vendors.error) && <Note tone="bad">{error || vendors.error}</Note>}
+      <Kpis items={[{ label: 'Open orders', value: live.filter((p) => !['Received', 'Paid'].includes(p.status)).length }, { label: 'Waiting for approval', value: live.filter((p) => p.status === 'Pending Approval').length }, { label: 'Late deliveries', value: live.filter(isLate).length, tone: live.some(isLate) ? 'negative' : undefined }, { label: 'Received, not paid', value: live.filter((p) => p.status === 'Received').reduce((a, p) => a + n(p.total_amount), 0), money: true }]} />
+      <DataTable label="Purchase orders" loading={!orders} rows={(orders || []) as unknown as Row[]}
+        tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV('purchase_orders', ['Order', 'Vendor', 'Project', 'Order date', 'Delivery by', 'Status', 'GST', 'Total'], shown.map((p) => [p.po_number, p.vendors?.name || '', p.projects?.name || (p.project_id ? 'Another project' : 'Head office'), p.order_date, p.expected_delivery || '', p.status, n(p.tax_amount), n(p.total_amount)]))}>Export CSV</button>} onOpen={(r) => { setGot(null); setOpen(r as unknown as PurchaseOrder); }} empty="No purchase orders yet." cols={[{ label: 'Order', cell: (r) => r.po_number }, { label: 'Vendor', cell: (r) => r.vendors?.name || 'Not set' }, { label: 'Project', cell: (r) => r.projects?.name || (r.project_id ? 'Another project' : 'Head office') }, { label: 'Ordered', cell: (r) => showDate(r.order_date) }, { label: 'Delivery by', cell: (r) => <>{showDate(r.expected_delivery)}{isLate(r as unknown as PurchaseOrder) && <> <StatusBadge status="Late" variant="danger" /></>}</> }, ...(me.money ? [{ label: 'Total', right: true, cell: (r: Row) => <b>{rupees(r.total_amount)}</b> }] : []), { label: 'Status', cell: (r) => <StatusBadge status={r.status} /> }]} />
 
-      <div className={styles.tableCard}>
-        {loading ? (
-          <div className={styles.loading}>Loading purchase orders...</div>
-        ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>PO Number</th>
-                <th>Vendor</th>
-                <th>Project</th>
-                <th>Date</th>
-                <th>Expected Delivery</th>
-                <th>Total</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pos.map(po => {
-                const sColor = getStatusColor(po.status);
-                const isOverdue = po.expected_delivery && (po.status === 'Ordered' || po.status === 'Approved' || po.status === 'Partially Received') && new Date(po.expected_delivery) < new Date();
-                return (
-                  <tr key={po.id}>
-                    <td className={styles.boldCell}>{po.po_number}</td>
-                    <td>{po.vendors?.name || '--'}</td>
-                    <td>{po.projects?.name || 'Overhead'}</td>
-                    <td className={styles.subCell}>{po.order_date}</td>
-                    <td className={styles.subCell}>
-                      {po.expected_delivery || '--'}
-                      {isOverdue && <span style={{ color: '#ef4444', marginLeft: '6px', fontSize: '11px', fontWeight: 'bold' }}>(Overdue)</span>}
-                    </td>
-                    <td className={styles.boldCell}>INR {po.total_amount?.toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                    <td><span className={styles.categoryBadge} style={{ background: sColor.bg, color: sColor.color }}>{po.status}</span></td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                        <button className={styles.actionSelect} onClick={() => setPreviewPO(po)} style={{ background: '#3b82f6', color: 'white', border: 'none' }}>Preview</button>
-                        {po.status !== 'Paid' && <button className={styles.actionSelect} onClick={() => openModal(po)}>Edit</button>}
-                        {po.status !== 'Paid' && <button className={styles.deleteBtn} onClick={() => handleDelete(po.id!, po.po_number)}>Delete</button>}
-                        {po.status === 'Paid' && <button className={styles.deleteBtn} onClick={() => { setEditingId(po.id!); setForm({ po_number: po.po_number, vendor_id: po.vendor_id, project_id: po.project_id || '', order_date: po.order_date, expected_delivery: po.expected_delivery || '', status: 'Cancelled', tax_amount: po.tax_amount || 0, freight_amount: po.freight_amount || 0, discount_amount: po.discount_amount || 0 }); setLineItems(po.line_items || []); setTimeout(() => handleSubmit(new Event('submit') as any), 100); }} title="Void this paid order">Void</button>}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-              {pos.length === 0 && <tr><td colSpan={8} className={styles.loading}>No purchase orders found.</td></tr>}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {showModal && (
-        <div className={styles.overlay} onClick={() => setShowModal(false)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()} style={{ maxWidth: '800px' }}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>{editingId ? 'Edit Purchase Order' : 'Create Purchase Order'}</h2>
-              <button className={styles.closeBtn} onClick={() => setShowModal(false)}>✕</button>
-            </div>
-            <form onSubmit={handleSubmit} className={styles.modalForm}>
-              <div className={styles.formGrid}>
-                <div className={styles.fg}><label className={styles.fl}>PO Number *</label><input required value={form.po_number} onChange={e => setForm(f => ({...f, po_number: e.target.value}))} className={styles.fi} placeholder="PO-2026-001" /></div>
-                <div className={styles.fg}><label className={styles.fl}>Vendor *</label>
-                  <select required value={form.vendor_id} onChange={e => setForm(f => ({...f, vendor_id: e.target.value}))} className={styles.fi}>
-                    <option value="">Select Vendor...</option>
-                    {vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div className={styles.formGrid}>
-                <div className={styles.fg}><label className={styles.fl}>Charge to Project</label>
-                  <select value={form.project_id} onChange={e => setForm(f => ({...f, project_id: e.target.value}))} className={styles.fi}>
-                    <option value="">None (Overhead)</option>
-                    {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select>
-                </div>
-                <div className={styles.fg}><label className={styles.fl}>Status</label>
-                  <select value={form.status} onChange={e => setForm(f => ({...f, status: e.target.value}))} className={styles.fi} disabled={form.status === 'Paid'}>
-                    <option value="Draft">Draft</option>
-                    <option value="Pending Approval">Pending Approval</option>
-                    <option value="Approved">Approved</option>
-                    <option value="Ordered">Ordered</option>
-                    <option value="Partially Received">Partially Received</option>
-                    <option value="Received">Received</option>
-                    <option value="Paid">Paid</option>
-                    <option value="Cancelled">Cancelled</option>
-                  </select>
-                </div>
-              </div>
-              <div className={styles.formGrid}>
-                <div className={styles.fg}><label className={styles.fl}>Order Date *</label><input type="date" required value={form.order_date} onChange={e => setForm(f => ({...f, order_date: e.target.value}))} className={styles.fi} /></div>
-                <div className={styles.fg}><label className={styles.fl}>Expected Delivery</label><input type="date" value={form.expected_delivery} onChange={e => setForm(f => ({...f, expected_delivery: e.target.value}))} className={styles.fi} /></div>
-              </div>
-
-              <div style={{ marginTop: '0.5rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '0.75rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                  <label className={styles.fl}>Line Items ({lineItems.length})</label>
-                  <button
-                    type="button"
-                    onClick={() => setLineItems(prev => [...prev, { description: '', quantity: 1, unit_price: 0 }])}
-                    style={{ background: 'rgba(99,102,241,0.2)', border: '1px solid rgba(99,102,241,0.4)', color: '#a5b4fc', borderRadius: '6px', padding: '4px 10px', fontSize: '0.75rem', cursor: 'pointer', fontWeight: 600 }}
-                  >
-                    + Add Item
-                  </button>
-                </div>
-                {lineItems.map((item, idx) => (
-                  <div key={idx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1.2fr 1.5fr auto', gap: '8px', marginBottom: '8px', alignItems: 'center' }}>
-                    <input
-                      placeholder="Item Description"
-                      required
-                      value={item.description}
-                      onChange={e => updateLineItem(idx, 'description', e.target.value)}
-                      className={styles.fi}
-                      style={{ padding: '6px 8px' }}
-                    />
-                    <input
-                      type="number"
-                      min="0.01"
-                      step="any"
-                      required
-                      placeholder="Qty"
-                      value={item.quantity}
-                      onChange={e => updateLineItem(idx, 'quantity', Number(e.target.value))}
-                      className={styles.fi}
-                      style={{ padding: '6px 8px' }}
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      required
-                      placeholder="Unit Price"
-                      value={item.unit_price}
-                      onChange={e => updateLineItem(idx, 'unit_price', Number(e.target.value))}
-                      className={styles.fi}
-                      style={{ padding: '6px 8px' }}
-                    />
-                    <span style={{ fontSize: '0.85rem', color: '#10b981', fontWeight: 600 }}>
-                      INR {((Number(item.quantity) || 0) * (Number(item.unit_price) || 0)).toLocaleString('en-IN', {minimumFractionDigits:2})}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeLineItem(idx)}
-                      style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '1rem', padding: '2px 6px' }}
-                      title="Remove item"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '1rem', display: 'flex', gap: '20px', justifyContent: 'flex-end' }}>
-                <div style={{ width: '250px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-                    <span style={{ color: '#94a3b8', fontSize: '14px' }}>Subtotal:</span>
-                    <span style={{ color: '#f8fafc', fontWeight: 600 }}>{subtotal.toLocaleString('en-IN', {minimumFractionDigits:2})}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', alignItems: 'center' }}>
-                    <span style={{ color: '#94a3b8', fontSize: '14px' }}>Discount:</span>
-                    <input type="number" min="0" step="0.01" value={form.discount_amount} onChange={e => setForm(f => ({...f, discount_amount: Number(e.target.value)}))} className={styles.fi} style={{ width: '100px', padding: '4px', textAlign: 'right' }} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', alignItems: 'center' }}>
-                    <span style={{ color: '#94a3b8', fontSize: '14px' }}>Freight:</span>
-                    <input type="number" min="0" step="0.01" value={form.freight_amount} onChange={e => setForm(f => ({...f, freight_amount: Number(e.target.value)}))} className={styles.fi} style={{ width: '100px', padding: '4px', textAlign: 'right' }} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', alignItems: 'center' }}>
-                    <span style={{ color: '#94a3b8', fontSize: '14px' }}>Tax:</span>
-                    <input type="number" min="0" step="0.01" value={form.tax_amount} onChange={e => setForm(f => ({...f, tax_amount: Number(e.target.value)}))} className={styles.fi} style={{ width: '100px', padding: '4px', textAlign: 'right' }} />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '12px', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '12px' }}>
-                    <span style={{ color: '#cbd5e1', fontWeight: 'bold' }}>Total (INR):</span>
-                    <span style={{ color: '#10b981', fontWeight: 'bold', fontSize: '18px' }}>{computedTotal.toLocaleString('en-IN', {minimumFractionDigits:2})}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className={styles.modalFooter} style={{ marginTop: '20px' }}>
-                <button type="button" onClick={() => setShowModal(false)} className={styles.cancelBtn}>Cancel</button>
-                <button type="submit" disabled={saving} className={styles.submitBtn}>{saving ? 'Saving...' : (editingId ? 'Save Changes' : 'Create PO')}</button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {open && (
+        <Drawer title={open.po_number} sub={<StatusBadge status={open.status} />} onClose={() => { setOpen(null); setGot(null); }} footer={<>
+          {can && ['Draft', 'Cancelled'].includes(open.status) && <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void remove(open)}>Delete</button>}
+          <button type="button" className={s.btn} onClick={() => print(open)}><Printer size={16} aria-hidden /> Print or PDF</button>
+          {can && open.status === 'Draft' && <button type="button" className={s.btn} onClick={() => void start(open)}>Edit</button>}
+          {can && (got ? [['Partially Received', 'Save quantities'] as [string, string]] : [...(NEXT[open.status] || [])].reverse()).filter(([k]) => !(k === 'Approved' && mine(open))).map(([k, label]) => <button key={k} type="button" disabled={busy} className={`${s.btn} ${k === 'Cancelled' ? s.danger : got || k === NEXT[open.status][0][0] ? s.main : ''}`} onClick={() => void move(open, k, label)}>{label}</button>)}
+        </>}>
+          {open.status === 'Pending Approval' && mine(open) && <Note>You raised this order, so another person must approve it.</Note>}
+          <Facts items={[['Vendor', open.vendors?.name], ['Project', open.projects?.name || (open.project_id ? 'Another project' : 'Head office')], ['Order date', showDate(open.order_date)], ['Delivery by', open.expected_delivery ? showDate(open.expected_delivery) : '']]} />
+          <DataTable plain label="Items" rows={(open.line_items || []) as unknown as Row[]} empty="No items on this order." cols={[{ label: 'Item', cell: (l) => l.description }, { label: 'Quantity', right: true, cell: (l) => `${l.quantity} ${l.unit || ''}` }, ...(open.status === 'Partially Received' || got ? [{ label: 'Received', right: true, cell: (l: Row) => { const i = (open.line_items || []).indexOf(l as unknown as POLineItem); return got ? <input className={s.input} style={{ width: 96 }} type="number" min="0" max={l.quantity} step="any" aria-label={`Received: ${l.description}`} value={got[i]} onChange={(e) => setGot(got.map((g, k) => (k === i ? n(e.target.value) : g)))} /> : n(l.received); } }] : []), ...(me.money ? [{ label: 'Rate', right: true, cell: (l: Row) => rupees(l.unit_price, 2) }, { label: 'Amount', right: true, cell: (l: Row) => rupees(lineTotal(l as unknown as POLineItem), 2) }] : [])]} />
+          {me.money && <Facts items={[['Items', rupees(subtotal(open.line_items), 2)], ['Discount', n(open.discount_amount) ? rupees(open.discount_amount, 2) : ''], ['Freight', n(open.freight_amount) ? rupees(open.freight_amount, 2) : ''], ['GST', rupees(open.tax_amount, 2)], ['Total', rupees(open.total_amount, 2)]]} />}
+        </Drawer>
       )}
-      {previewPO && (() => {
-        const v = vendors.find(v => v.id === previewPO.vendor_id);
-        const p = projects.find(p => p.id === previewPO.project_id);
-        const sub = (previewPO.line_items || []).reduce((acc, item) => acc + (Number(item.quantity||0) * Number(item.unit_price||0)), 0);
-        
-        return (
-          <div className={styles.overlay} onClick={() => setPreviewPO(null)}>
-            <div className={styles.modal} onClick={e => e.stopPropagation()} style={{ maxWidth: '850px', background: '#fff', color: '#111', padding: '0' }}>
-              
-              {/* Toolbar */}
-              <div style={{ background: '#1e293b', padding: '12px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTopLeftRadius: '12px', borderTopRightRadius: '12px' }}>
-                <h3 style={{ margin: 0, color: '#fff', fontSize: '16px' }}>PO Preview - {previewPO.po_number}</h3>
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  {previewPO.status !== 'Paid' && <button onClick={() => { setPreviewPO(null); openModal(previewPO); }} style={{ background: '#6366f1', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>Edit PO</button>}
-                  <button onClick={() => handlePrint(previewPO)} style={{ background: '#10b981', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>Print / PDF</button>
-                  <button onClick={() => setPreviewPO(null)} style={{ background: 'transparent', color: '#94a3b8', border: '1px solid #475569', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer' }}>Close</button>
-                </div>
-              </div>
-
-              {/* Document Body */}
-              <div style={{ padding: '40px', maxHeight: '75vh', overflowY: 'auto' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '40px' }}>
-                  <div style={{ color: '#444', fontSize: '14px' }}>
-                    <h1 style={{ margin: '0 0 5px 0', fontSize: '28px', color: '#111' }}>PURCHASE ORDER</h1>
-                    <strong style={{ color: '#000' }}>{companySettings?.companyName || 'Company Name'}</strong><br/>
-                    {companySettings?.address || 'Company Address'}<br/>
-                    Registration: {companySettings?.registrationNumber || 'N/A'}
-                  </div>
-                  <div style={{ textAlign: 'right', fontSize: '14px', color: '#333' }}>
-                    <span style={{ display: 'inline-block', padding: '4px 8px', borderRadius: '4px', background: '#eee', fontWeight: 'bold', marginBottom: '10px' }}>{previewPO.status}</span>
-                    <p style={{ margin: '4px 0' }}><strong>PO Number:</strong> {previewPO.po_number}</p>
-                    <p style={{ margin: '4px 0' }}><strong>Date:</strong> {previewPO.order_date}</p>
-                    <p style={{ margin: '4px 0' }}><strong>Expected Delivery:</strong> {previewPO.expected_delivery || 'N/A'}</p>
-                    <p style={{ margin: '4px 0' }}><strong>Vendor:</strong> {v?.name || 'N/A'}</p>
-                    <p style={{ margin: '4px 0' }}><strong>Project:</strong> {p?.name || 'N/A'}</p>
-                  </div>
-                </div>
-
-                <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '30px', fontSize: '14px' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ background: '#f8f9fa', borderBottom: '2px solid #ddd', padding: '12px 8px', textAlign: 'left' }}>Description</th>
-                      <th style={{ background: '#f8f9fa', borderBottom: '2px solid #ddd', padding: '12px 8px', textAlign: 'right' }}>Qty</th>
-                      <th style={{ background: '#f8f9fa', borderBottom: '2px solid #ddd', padding: '12px 8px', textAlign: 'right' }}>Unit Price (INR)</th>
-                      <th style={{ background: '#f8f9fa', borderBottom: '2px solid #ddd', padding: '12px 8px', textAlign: 'right' }}>Amount (INR)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(previewPO.line_items || []).map((item, idx) => (
-                      <tr key={idx}>
-                        <td style={{ padding: '12px 8px', borderBottom: '1px solid #ddd' }}>{item.description}</td>
-                        <td style={{ padding: '12px 8px', borderBottom: '1px solid #ddd', textAlign: 'right' }}>{item.quantity}</td>
-                        <td style={{ padding: '12px 8px', borderBottom: '1px solid #ddd', textAlign: 'right' }}>{Number(item.unit_price).toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                        <td style={{ padding: '12px 8px', borderBottom: '1px solid #ddd', textAlign: 'right' }}>{(Number(item.quantity) * Number(item.unit_price)).toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-
-                <div style={{ width: '300px', float: 'right', marginTop: '20px', fontSize: '14px' }}>
-                  <table style={{ width: '100%' }}>
-                    <tbody>
-                      <tr>
-                        <th style={{ padding: '8px', textAlign: 'left', borderBottom: '1px solid #eee' }}>Subtotal</th>
-                        <td style={{ padding: '8px', textAlign: 'right', borderBottom: '1px solid #eee' }}>{sub.toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                      </tr>
-                      {previewPO.discount_amount ? <tr><th style={{ padding: '8px', textAlign: 'left', borderBottom: '1px solid #eee' }}>Discount</th><td style={{ padding: '8px', textAlign: 'right', borderBottom: '1px solid #eee' }}>- {Number(previewPO.discount_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr> : null}
-                      {previewPO.freight_amount ? <tr><th style={{ padding: '8px', textAlign: 'left', borderBottom: '1px solid #eee' }}>Freight</th><td style={{ padding: '8px', textAlign: 'right', borderBottom: '1px solid #eee' }}>{Number(previewPO.freight_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr> : null}
-                      {previewPO.tax_amount ? <tr><th style={{ padding: '8px', textAlign: 'left', borderBottom: '1px solid #eee' }}>Tax</th><td style={{ padding: '8px', textAlign: 'right', borderBottom: '1px solid #eee' }}>{Number(previewPO.tax_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td></tr> : null}
-                      <tr>
-                        <th style={{ padding: '8px', textAlign: 'left', fontSize: '18px', borderTop: '2px solid #333' }}>Total (INR)</th>
-                        <td style={{ padding: '8px', textAlign: 'right', fontSize: '18px', borderTop: '2px solid #333', fontWeight: 'bold', color: '#10b981' }}>{Number(previewPO.total_amount).toLocaleString('en-IN', {minimumFractionDigits:2})}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-                <div style={{ clear: 'both' }}></div>
-              </div>
-            </div>
+      {showForm && (
+        <Drawer title={form.id ? `Edit ${form.po_number}` : 'New purchase order'} onClose={() => setForm(null)} footer={<><button type="button" className={s.btn} disabled={busy} onClick={() => void save(false)}>Save draft</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void save(true)}>{busy ? 'Saving…' : 'Send for approval'}</button></>}>
+          <div className={s.form}>
+            <Field label="Vendor"><select value={form.vendor_id} onChange={(e) => setForm({ ...form, vendor_id: e.target.value })}><option value="">Choose a vendor</option>{vendors.rows.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Field>
+            <Field label="Order number"><input value={form.po_number} onChange={(e) => setForm({ ...form, po_number: e.target.value })} /></Field>
+            <Field label="Charge to"><select value={form.project_id} onChange={(e) => setForm({ ...form, project_id: e.target.value })}><option value="">Head office (no project)</option>{projects.rows.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+            <Field label="Order date"><input type="date" value={form.order_date} onChange={(e) => setForm({ ...form, order_date: e.target.value })} /></Field>
+            <Field label="Delivery by"><input type="date" min={form.order_date} value={form.expected_delivery} onChange={(e) => setForm({ ...form, expected_delivery: e.target.value })} /></Field>
           </div>
-        );
-      })()}
+          <h3 className={s.h3}>Items</h3>
+          <datalist id="po-items">{materials.rows.map((m) => <option key={m.id} value={m.item_name} />)}</datalist><datalist id="po-units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
+          {form.lines.map((l, i) => (
+            <div key={i} className={s.line}>
+              <Field label="Item" wide><input list="po-items" value={l.description} onChange={(e) => { const m = materials.rows.find((x) => x.item_name === e.target.value); setLine(i, { description: e.target.value, ...(m ? { unit: m.unit } : {}) }); }} /></Field>
+              <Field label="Quantity"><input type="number" min="0" step="any" inputMode="decimal" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value as unknown as number })} /></Field>
+              <Field label="Unit"><input list="po-units" value={l.unit || ''} onChange={(e) => setLine(i, { unit: e.target.value })} /></Field>
+              <Field label="Rate (₹)"><input type="number" min="0" step="0.01" inputMode="decimal" value={l.unit_price} onChange={(e) => setLine(i, { unit_price: e.target.value as unknown as number })} /></Field>
+              <Field label="Cost code"><select value={l.cost_code_id || ''} onChange={(e) => setLine(i, { cost_code_id: e.target.value })}><option value="">Not decided</option>{codes.rows.map((c) => <option key={c.id} value={c.id}>{c.code} {c.name}</option>)}</select></Field>
+              <div className={s.lineFoot}><b>{rupees(lineTotal(l), 2)}</b>{form.lines.length > 1 && <button type="button" className={`${s.btn} ${s.icon} ${s.danger}`} aria-label={`Remove line ${i + 1}`} onClick={() => setForm({ ...form, lines: form.lines.filter((_, k) => k !== i) })}><Trash2 size={16} /></button>}</div>
+            </div>
+          ))}
+          <div><button type="button" className={s.btn} onClick={() => setForm({ ...form, lines: [...form.lines, emptyLine()] })}><Plus size={16} aria-hidden /> Add item</button></div>
+          <div className={s.form}>
+            <Field label="Discount (₹)"><input type="number" min="0" step="0.01" value={form.discount_amount} onChange={(e) => setForm({ ...form, discount_amount: e.target.value })} /></Field>
+            <Field label="Freight (₹)"><input type="number" min="0" step="0.01" value={form.freight_amount} onChange={(e) => setForm({ ...form, freight_amount: e.target.value })} /></Field>
+            <Field label="GST"><select value={form.gst} onChange={(e) => setForm({ ...form, gst: e.target.value })}>{['0', '5', '12', '18', '28'].map((g) => <option key={g} value={g}>{g}%</option>)}<option value="">Type the amount</option></select></Field>
+            {form.gst === '' && <Field label="GST amount (₹)"><input type="number" min="0" step="0.01" value={form.tax_amount} onChange={(e) => setForm({ ...form, tax_amount: e.target.value })} /></Field>}
+          </div>
+          <div className={s.panel}><Facts items={[['Items', rupees(showForm.sub, 2)], ['GST', rupees(showForm.tax, 2)], ['Order total', rupees(showForm.total, 2)]]} /></div>
+        </Drawer>
+      )}
     </div>
   );
 }

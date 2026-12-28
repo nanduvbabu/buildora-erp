@@ -1,10 +1,14 @@
 import { supabase } from '@/lib/supabase/client';
+import { mustChange } from '@/lib/utils/errors';
 
 export interface Project {
   id?: string;
   project_code?: string;
   name: string;
   client?: string;
+  client_id?: string | null;
+  contract_value?: number;
+  retention_pct?: number;
   description?: string;
   status: string;
   completion_pct?: number;
@@ -67,8 +71,7 @@ export async function createProject(project: Partial<Project>): Promise<Project>
 }
 
 export async function updateProject(id: string, updates: Partial<Project>): Promise<void> {
-  const { error } = await supabase.from('projects').update(updates).eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('projects').update(updates).eq('id', id).select('id'));
 }
 
 export async function getTasksByProject(projectId: string): Promise<Task[]> {
@@ -92,18 +95,14 @@ export async function createTask(task: Partial<Task>): Promise<Task> {
 }
 
 export async function updateTaskStatus(id: string, status: string): Promise<void> {
-  const updates: Record<string, unknown> = { status };
-  if (status === 'Completed') updates.completed_at = new Date().toISOString();
-  const { error } = await supabase.from('tasks').update(updates).eq('id', id);
-  if (error) throw error;
+  const updates: Record<string, unknown> = { status, completed_at: status === 'Completed' ? new Date().toISOString() : null };
+  await mustChange(supabase.from('tasks').update(updates).eq('id', id).select('id'));
 }
 
 export async function deleteProject(id: string): Promise<void> {
-  const { error } = await supabase.from('projects').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('projects').delete().eq('id', id).select('id'));
 }
 
 export async function deleteTask(id: string): Promise<void> {
-  const { error } = await supabase.from('tasks').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('tasks').delete().eq('id', id).select('id'));
 }

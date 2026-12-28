@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { mustChange } from '@/lib/utils/errors';
 
 export interface Shift {
   id?: string;
@@ -50,21 +51,17 @@ export async function assignShift(assignment: Partial<EmployeeShift>): Promise<E
 }
 
 export async function updateShift(id: string, updates: Partial<Shift>): Promise<void> {
-  const { error } = await supabase.from('shifts').update(updates).eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('shifts').update(updates).eq('id', id).select('id'));
 }
 
 export async function updateEmployeeShift(id: string, updates: Partial<EmployeeShift>): Promise<void> {
-  const { error } = await supabase.from('employee_shifts').update(updates).eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('employee_shifts').update(updates).eq('id', id).select('id'));
 }
 
 export async function deleteShift(id: string): Promise<void> {
-  const { error } = await supabase.from('shifts').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('shifts').delete().eq('id', id).select('id'));
 }
 
 export async function deleteEmployeeShift(id: string): Promise<void> {
-  const { error } = await supabase.from('employee_shifts').delete().eq('id', id);
-  if (error) throw error;
+  await mustChange(supabase.from('employee_shifts').delete().eq('id', id).select('id'));
 }

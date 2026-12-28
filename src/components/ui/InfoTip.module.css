@@ -1,0 +1,5 @@
+/* The parent sets position: relative; the note opens under the whole heading so it never runs off a phone. */
+.btn { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--accent-text); cursor: pointer; } .btn:hover, .btn[aria-expanded='true'] { background: var(--accent-soft); }
+.tip { position: absolute; left: 0; top: calc(100% + 6px); z-index: 60; width: max-content; max-width: min(340px, calc(100vw - 48px)); padding: 10px 14px; border: 1px solid var(--border-light); border-radius: 10px; background: var(--bg-secondary); color: var(--text-primary); box-shadow: var(--shadow-glow); font-size: .84rem; font-weight: 400; line-height: 1.5; letter-spacing: 0; visibility: hidden; opacity: 0; transform: translateY(-4px); transition: opacity .14s, transform .14s, visibility 0s .14s; pointer-events: none; }
+.btn:hover + .tip, .btn:focus-visible + .tip, .on { visibility: visible; opacity: 1; transform: none; transition: opacity .14s, transform .14s; }
+@media print { .btn, .tip { display: none; } }

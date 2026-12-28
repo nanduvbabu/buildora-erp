@@ -1,270 +1,89 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { getExpenses, createExpense, updateExpense, updateExpenseStatus, deleteExpense, uploadReceipt, Expense, EXPENSE_CATEGORIES, EXPENSE_STATUSES } from '@/lib/services/financeService';
-import { getProjects, Project } from '@/lib/services/projectService';
-import { getEmployees, Employee } from '@/lib/services/employeeService';
-import styles from './expenses.module.css';
+import { useEffect, useState } from 'react';
+import { Paperclip, Plus } from 'lucide-react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { createExpense, deleteExpense, EXPENSE_CATEGORIES, EXPENSE_STATUSES, getExpenses, updateExpense, updateExpenseStatus, uploadReceipt, type Expense } from '@/lib/services/financeService';
+import { exportToCSV } from '@/lib/utils/csvExport';
+import { todayLocal } from '@/lib/utils/dates';
+import { friendlyError } from '@/lib/utils/errors';
+import { roleIn } from '@/lib/utils/roles';
+import { fileProblem, openFile } from '@/lib/utils/storage';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { useRows, type Row } from '@/features/data';
+import { usePerm } from '@/features/perm';
+import { DataTable, Drawer, Facts, Field, Kpis, Note, rupees, showDate, useMe } from '@/features/ui';
+import { useOpenNew } from '@/lib/ui/useOpenNew';
+import s from '@/features/features.module.css';
+
+type Form = { id?: string; title: string; amount: string; category: string; project_id: string; cost_code_id: string; date: string; submitted_by: string; notes: string; receipt_url: string };
+const n = (v: unknown) => Number(v || 0);
+const total = (r: Expense[]) => r.reduce((a, e) => a + n(e.amount), 0);
 
 export default function ExpensesPage() {
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [loading, setLoading] = useState(true);
+  const me = useMe(); const perm = usePerm('Finance'); const accounts = roleIn(me.role, 'ACCOUNTS_HEAD'); const approver = accounts || roleIn(me.role, 'PROJECT_MANAGER', 'DIRECTOR', 'MD');
+  const projects = useRows({ table: 'projects', select: 'id, name', order: 'name', asc: true });
+  const people = useRows({ table: 'employees', select: 'id, name', order: 'name', asc: true });
+  const codes = useRows({ table: 'cost_codes', select: 'id, code, name', order: 'code', asc: true, eq: { is_active: 'true' } });
+  const [rows, setRows] = useState<Expense[] | null>(null); const [error, setError] = useState('');
+  const [open, setOpen] = useState<Expense | null>(null); const [form, setForm] = useState<Form | null>(null); const [file, setFile] = useState<File | null>(null); const [busy, setBusy] = useState(false);
+  const load = async () => { try { setRows(await getExpenses()); setError(''); } catch (e) { setRows([]); setError(friendlyError(e)); } };
+  useEffect(() => { queueMicrotask(() => void load()); }, []);
 
-  const [showModal, setShowModal] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [receiptFile, setReceiptFile] = useState<File | null>(null);
-  const [receiptUrl, setReceiptUrl] = useState<string>('');
-  
-  const [form, setForm] = useState({ title: '', amount: '', category: 'Materials', project_id: '', date: '', submitted_by: '', notes: '', status: 'Pending' });
+  const month = todayLocal().slice(0, 7); const all = rows || []; const own = (e: Expense) => !!me.employeeId && e.submitted_by === me.employeeId;
 
-  const load = async () => {
-    setLoading(true);
+  const edit = (e?: Expense) => { setFile(null); setOpen(null); setForm(e ? { id: e.id, title: e.title, amount: String(e.amount), category: e.category, project_id: e.project_id || '', cost_code_id: e.cost_code_id || '', date: e.date, submitted_by: e.submitted_by || '', notes: e.notes || '', receipt_url: e.receipt_url || '' } : { title: '', amount: '', category: 'Materials', project_id: '', cost_code_id: '', date: todayLocal(), submitted_by: me.employeeId || '', notes: '', receipt_url: '' }); };
+  useOpenNew(() => edit(), me.write && !!perm.create);
+  const save = async () => {
+    if (!form || busy) return; const bad = !form.title.trim() ? 'Say what the money was spent on' : !(n(form.amount) > 0) ? 'Enter the amount' : !form.date ? 'Enter the date' : form.date > todayLocal() ? 'The date cannot be in the future' : file ? fileProblem(file) : ''; if (bad) return notify(bad, 'bad');
+    setBusy(true);
     try {
-      const [exp, proj, emp] = await Promise.all([getExpenses(), getProjects(), getEmployees()]);
-      setExpenses(exp);
-      setProjects(proj);
-      setEmployees(emp);
-    } catch(e) { console.error(e); }
-    finally { setLoading(false); }
+      const receipt_url = file ? await uploadReceipt(file) : form.receipt_url || null;
+      const body = { title: form.title.trim(), amount: n(form.amount), category: form.category, project_id: (form.project_id || null) as string, cost_code_id: form.cost_code_id || null, date: form.date, submitted_by: form.submitted_by || null, notes: form.notes.trim() || null, receipt_url };
+      if (form.id) await updateExpense(form.id, body); else await createExpense(body); notify(form.id ? 'Expense updated' : 'Expense sent for approval'); setForm(null); await load();
+    } catch (e) { showError(e, 'The expense was not saved'); } finally { setBusy(false); }
   };
-
-  useEffect(() => { load(); }, []);
-
-  const handleDelete = async (id: string, title: string) => {
-    if (!window.confirm(`Are you sure you want to delete expense "${title}"?`)) return;
-    try {
-      await deleteExpense(id);
-      await load();
-    } catch (err) {
-      alert('Failed to delete expense.');
-    }
+  const move = async (e: Expense, next: string, label: string) => {
+    if (busy || (next === 'Rejected' && !(await askConfirm(`Reject “${e.title}”?`, { action: 'Reject', danger: true, body: `${rupees(e.amount)} from ${e.employees?.name || 'an employee'}.` })))) return; setBusy(true);
+    try { const got = await updateExpenseStatus(e.id!, next); notify(got === next ? `“${e.title}” is now ${next.toLowerCase()}` : 'Your approval is saved', 'good', got === next ? undefined : 'It now goes to the next approver.'); setOpen(null); window.dispatchEvent(new Event('buildora:changed')); await load(); } catch (x) { showError(x, `Could not ${label.toLowerCase()}`); } finally { setBusy(false); }
   };
-
-  const openModal = (expense?: Expense) => {
-    if (expense) {
-      setEditingId(expense.id || null);
-      setReceiptUrl(expense.receipt_url || '');
-      setReceiptFile(null);
-      setForm({
-        title: expense.title,
-        amount: expense.amount.toString(),
-        category: expense.category,
-        project_id: expense.project_id || '',
-        date: expense.date,
-        submitted_by: expense.submitted_by || '',
-        notes: expense.notes || '',
-        status: expense.status || 'Pending'
-      });
-    } else {
-      setEditingId(null);
-      setReceiptUrl('');
-      setReceiptFile(null);
-      setForm({ title: '', amount: '', category: 'Materials', project_id: '', date: '', submitted_by: '', notes: '', status: 'Pending' });
-    }
-    setShowModal(true);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      let finalReceiptUrl = receiptUrl || null;
-      if (receiptFile) {
-        finalReceiptUrl = await uploadReceipt(receiptFile);
-      }
-
-      const payload = {
-        title: form.title,
-        amount: Number(form.amount),
-        category: form.category,
-        project_id: form.project_id,
-        date: form.date,
-        submitted_by: form.submitted_by || null,
-        notes: form.notes || null,
-        status: form.status,
-        receipt_url: finalReceiptUrl
-      };
-      
-      if (editingId) {
-        await updateExpense(editingId, payload);
-      } else {
-        await createExpense(payload);
-      }
-      setShowModal(false);
-      await load();
-    } catch (err) {
-      alert('Failed to save expense.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleStatusChange = async (id: string, newStatus: string) => {
-    try {
-      await updateExpenseStatus(id, newStatus);
-      await load();
-    } catch (err) {
-      alert('Failed to update status.');
-    }
-  };
-
-  const fmt = (n: number) => `₹${n.toLocaleString('en-IN')}`;
-  const total = expenses.reduce((sum, e) => sum + Number(e.amount), 0);
-  const pending = expenses.filter(e => e.status === 'Pending').reduce((sum, e) => sum + Number(e.amount), 0);
-  
-  const statusColors: Record<string, string> = { Pending: '#f59e0b', Approved: '#3b82f6', Paid: '#10b981', Rejected: '#ef4444' };
+  const remove = async (e: Expense) => { if (!(await askConfirm(`Delete “${e.title}”?`, { action: 'Delete', danger: true, body: 'This cannot be undone.' }))) return; try { await deleteExpense(e.id!); setOpen(null); notify('Expense deleted'); await load(); } catch (x) { showError(x, 'The expense was not deleted'); } };
+  const moves = (e: Expense): [string, string][] => (e.status === 'Pending' ? (approver && !own(e) ? [['Approved', 'Approve'], ['Rejected', 'Reject']] : []) : e.status === 'Approved' ? (accounts ? [['Paid', 'Mark as paid']] : []) : e.status === 'Rejected' ? (own(e) || accounts ? [['Pending', 'Send again']] : []) : []);
 
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Expenses</h1>
-          <p className={styles.subtitle}>Track overheads, material purchases, and contractor payouts.</p>
-        </div>
-        <button onClick={() => openModal()} className={styles.newBtn}>+ Add Expense</button>
-      </header>
-
-      <div className={styles.summaryGrid}>
-        <div className={styles.sumCard}>
-          <span className={styles.sumVal}>{fmt(total)}</span>
-          <span className={styles.sumLabel}>Total Expenses</span>
-        </div>
-        <div className={styles.sumCard} style={{ borderColor: 'rgba(245,158,11,0.3)' }}>
-          <span className={styles.sumVal} style={{ color: '#f59e0b' }}>{fmt(pending)}</span>
-          <span className={styles.sumLabel}>Pending Approval</span>
-        </div>
-      </div>
-
-      <div className={styles.tableCard}>
-        {loading ? <div className={styles.loading}>Loading expenses...</div> : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Title / Project</th>
-                <th>Category</th>
-                <th>Amount</th>
-                <th>Submitted By</th>
-                <th>Receipt</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {expenses.map(e => (
-                <tr key={e.id}>
-                  <td>{new Date(e.date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}</td>
-                  <td>
-                    <div className={styles.boldCell}>{e.title}</div>
-                    <div className={styles.subCell}>{e.projects?.name}</div>
-                  </td>
-                  <td><span className={styles.categoryBadge}>{e.category}</span></td>
-                  <td className={styles.amountCell}>{fmt(e.amount)}</td>
-                  <td className={styles.subCell}>{e.employees?.name || 'Admin'}</td>
-                  <td>
-                    {e.receipt_url ? (
-                      <a href={e.receipt_url} target="_blank" rel="noopener noreferrer" style={{ color: '#38bdf8', fontSize: '0.8rem', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        📎 View
-                      </a>
-                    ) : (
-                      <span style={{ color: 'rgba(255,255,255,0.3)', fontSize: '0.8rem' }}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    <span className={styles.statusBadge} style={{ background: `${statusColors[e.status]}22`, color: statusColors[e.status] }}>
-                      {e.status}
-                    </span>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      <select 
-                        className={styles.actionSelect} 
-                        value={e.status} 
-                        onChange={(ev) => handleStatusChange(e.id!, ev.target.value)}
-                        style={{ padding: '4px 8px' }}
-                      >
-                        {EXPENSE_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                      <button className={styles.actionSelect} onClick={() => openModal(e)} style={{ padding: '5px 12px' }}>Edit</button>
-                      <button className={styles.deleteBtn} onClick={() => handleDelete(e.id!, e.title)}>Delete</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {expenses.length === 0 && <tr><td colSpan={8} className={styles.loading}>No expenses recorded yet.</td></tr>}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {showModal && (
-        <div className={styles.overlay} onClick={() => setShowModal(false)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>{editingId ? 'Edit Expense' : 'New Expense'}</h2>
-              <button className={styles.closeBtn} onClick={() => setShowModal(false)}>✕</button>
-            </div>
-            <form onSubmit={handleSubmit} className={styles.modalForm}>
-              <div className={styles.formGrid}>
-                <div className={styles.fg}><label className={styles.fl}>Title *</label><input required value={form.title} onChange={e => setForm(f => ({...f, title: e.target.value}))} className={styles.fi} placeholder="Expense description" /></div>
-                <div className={styles.fg}><label className={styles.fl}>Amount (INR ₹) *</label><input required type="number" min="0" step="0.01" value={form.amount} onChange={e => setForm(f => ({...f, amount: e.target.value}))} className={styles.fi} placeholder="0.00" /></div>
-                <div className={styles.fg}><label className={styles.fl}>Category</label>
-                  <select value={form.category} onChange={e => setForm(f => ({...f, category: e.target.value}))} className={styles.fi}>
-                    {EXPENSE_CATEGORIES.map(c => <option key={c}>{c}</option>)}
-                  </select>
-                </div>
-                <div className={styles.fg}><label className={styles.fl}>Date *</label><input required type="date" value={form.date} onChange={e => setForm(f => ({...f, date: e.target.value}))} className={styles.fi} /></div>
-                <div className={styles.fg}><label className={styles.fl}>Project *</label>
-                  <select required value={form.project_id} onChange={e => setForm(f => ({...f, project_id: e.target.value}))} className={styles.fi}>
-                    <option value="">Select Project...</option>
-                    {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select>
-                </div>
-                <div className={styles.fg}><label className={styles.fl}>Submitted By</label>
-                  <select value={form.submitted_by} onChange={e => setForm(f => ({...f, submitted_by: e.target.value}))} className={styles.fi}>
-                    <option value="">Admin (Self)</option>
-                    {employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div className={styles.fg}>
-                <label className={styles.fl}>Receipt File</label>
-                <input
-                  type="file"
-                  accept="image/*,application/pdf"
-                  onChange={e => setReceiptFile(e.target.files?.[0] || null)}
-                  className={styles.fi}
-                />
-                {receiptUrl && (
-                  <div style={{ fontSize: '0.8rem', marginTop: '4px' }}>
-                    Current receipt:{' '}
-                    <a href={receiptUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#38bdf8', textDecoration: 'underline' }}>
-                      View Receipt ↗
-                    </a>
-                  </div>
-                )}
-              </div>
-              <div className={styles.fg}><label className={styles.fl}>Notes</label><textarea value={form.notes} onChange={e => setForm(f => ({...f, notes: e.target.value}))} className={styles.fi} rows={2} /></div>
-              {editingId && (
-                <div className={styles.fg}><label className={styles.fl}>Status</label>
-                  <select value={form.status} onChange={e => setForm(f => ({...f, status: e.target.value}))} className={styles.fi}>
-                    {EXPENSE_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
-                  </select>
-                </div>
-              )}
-              <div className={styles.modalFooter}>
-                <button type="button" onClick={() => setShowModal(false)} className={styles.cancelBtn}>Cancel</button>
-                <button type="submit" disabled={saving} className={styles.submitBtn}>{saving ? 'Saving...' : (editingId ? 'Save Changes' : 'Add Expense')}</button>
-              </div>
-            </form>
+    <div className={s.page}>
+      <PageHeader group="Finance" title="Expenses" help="Bills and small spends. Approved amounts are added to the project cost." actions={me.write && perm.create && <button type="button" className={`${s.btn} ${s.main}`} onClick={() => edit()}><Plus size={16} aria-hidden /> New expense</button>} />
+      {error && <Note tone="bad">{error}</Note>}
+      {rows && <Kpis items={[{ label: 'Waiting for approval', value: rupees(total(all.filter((e) => e.status === 'Pending'))), meta: `${all.filter((e) => e.status === 'Pending').length} claims` }, { label: 'Approved, not paid', value: rupees(total(all.filter((e) => e.status === 'Approved'))) }, { label: 'This month', value: rupees(total(all.filter((e) => e.date.startsWith(month) && e.status !== 'Rejected'))) }, { label: 'All approved spending', value: rupees(total(all.filter((e) => ['Approved', 'Paid'].includes(e.status)))) }]} />}
+      <DataTable label="Expenses" loading={!rows} rows={all as unknown as Row[]}
+        tools={(shown) => <button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV('expenses', ['Date', 'Expense', 'Category', 'Project', 'By', 'Status', 'Amount'], shown.map((e) => [e.date, e.title, e.category, e.projects?.name || (e.project_id ? 'Another project' : 'Head office'), e.employees?.name || '', e.status, n(e.amount)]))}>Export CSV</button>} onOpen={(r) => setOpen(r as unknown as Expense)} empty="No expenses yet." cols={[{ label: 'Expense', cell: (r) => <>{r.title}{r.receipt_url && <Paperclip size={13} aria-label="Has a receipt" style={{ marginLeft: 6 }} />}</> }, { label: 'Date', cell: (r) => showDate(r.date) }, { label: 'Project', cell: (r) => r.projects?.name || (r.project_id ? 'Another project' : 'Head office') }, { label: 'Category', cell: (r) => r.category }, { label: 'By', cell: (r) => r.employees?.name || 'Not set' }, { label: 'Amount', right: true, cell: (r) => <b>{rupees(r.amount)}</b> }, { label: 'Status', cell: (r) => <StatusBadge status={r.status} /> }]} />
+      {open && (
+        <Drawer title={open.title} sub={<StatusBadge status={open.status} />} onClose={() => setOpen(null)} footer={<>
+          {(accounts && open.status !== 'Paid') || (own(open) && open.status === 'Pending') ? <button type="button" className={`${s.btn} ${s.danger}`} onClick={() => void remove(open)}>Delete</button> : null}
+          {['Pending', 'Rejected'].includes(open.status) && (own(open) || accounts) && <button type="button" className={s.btn} onClick={() => edit(open)}>Edit</button>}
+          {[...moves(open)].reverse().map(([k, l]) => <button key={k} type="button" disabled={busy} className={`${s.btn} ${k === 'Rejected' ? s.danger : s.main}`} onClick={() => void move(open, k, l)}>{l}</button>)}
+        </>}>
+          {open.status === 'Pending' && own(open) && <Note>This is your own claim, so another person must approve it.</Note>}
+          <Facts items={[['Amount', rupees(open.amount, 2)], ['Date', showDate(open.date)], ['Category', open.category], ['Project', open.projects?.name || (open.project_id ? 'Another project' : 'Head office')], ['Cost code', codes.rows.find((c) => c.id === open.cost_code_id)?.name], ['Claimed by', open.employees?.name || 'Not set'], ['Notes', open.notes]]} />
+          {open.receipt_url ? <div><button type="button" className={s.btn} onClick={() => void openFile('receipts', open.receipt_url!)}><Paperclip size={16} aria-hidden /> Open receipt</button></div> : <p className={s.muted}>No receipt attached.</p>}
+        </Drawer>
+      )}
+      {form && (
+        <Drawer title={form.id ? 'Edit expense' : 'New expense'} onClose={() => setForm(null)} footer={<><button type="button" className={s.btn} onClick={() => setForm(null)}>Cancel</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : form.id ? 'Save changes' : 'Send for approval'}</button></>}>
+          <div className={s.form}>
+            <Field label="What was it for" wide><input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></Field>
+            <Field label="Amount (₹)"><input type="number" min="0" step="0.01" inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></Field>
+            <Field label="Date"><input type="date" max={todayLocal()} value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
+            <Field label="Category"><select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>{EXPENSE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></Field>
+            <Field label="Charge to"><select value={form.project_id} onChange={(e) => setForm({ ...form, project_id: e.target.value })}><option value="">Head office (no project)</option>{projects.rows.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+            <Field label="Cost code" hint="Puts the cost on the right budget line"><select value={form.cost_code_id} onChange={(e) => setForm({ ...form, cost_code_id: e.target.value })}><option value="">Not decided</option>{codes.rows.map((c) => <option key={c.id} value={c.id}>{c.code} {c.name}</option>)}</select></Field>
+            {(accounts || roleIn(me.role, 'PROJECT_MANAGER')) && <Field label="Claimed by"><select value={form.submitted_by} onChange={(e) => setForm({ ...form, submitted_by: e.target.value })}><option value="">Me</option>{people.rows.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>}
+            <Field label="Receipt" hint={form.receipt_url && !file ? 'A receipt is already attached. Choose a file to replace it.' : 'Photo or PDF, up to 10 MB'} wide><input type="file" accept="image/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] || null)} /></Field>
+            <Field label="Notes" wide><textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
           </div>
-        </div>
+        </Drawer>
       )}
     </div>
   );
 }
-
-

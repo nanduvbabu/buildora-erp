@@ -1,4 +1,6 @@
 import { supabase } from '@/lib/supabase/client';
+import { lastDayOfMonth } from '@/lib/utils/dates';
+import { salaryOf } from './employeeService';
 
 export interface PayrollRun {
   id?: string;
@@ -22,7 +24,7 @@ export interface PayrollRun {
   remarks?: string;
   generated_by?: string;
   generated_at?: string;
-  employees?: { name: string; role: string; department: string; salary: number } | null;
+  employees?: { name: string; role: string; department: string; salary?: number } | null;
 }
 
 export interface EmployeePayrollSummary {
@@ -46,20 +48,50 @@ export interface EmployeePayrollSummary {
   tax_deduction: number;
   total_deductions: number;
   net_salary: number;
+  unmarked_days?: number;
   existing_run?: PayrollRun | null;
 }
 
 const WORKING_DAYS_PER_MONTH = 26;
-
-const PRESENT_STATUSES = ['Present', 'Work From Home', 'On Duty'];
-const LEAVE_STATUSES = ['Leave'];
-const HALF_DAY_STATUSES = ['Half Day'];
-const ABSENT_STATUSES = ['Absent'];
+/** ESI applies only up to this monthly wage. */
+export const ESI_WAGE_LIMIT = 21000;
+export const PF_WAGE_CEILING = 15000;
 
 export interface PayrollConfig {
-  pfPct?: number;   // default 12%
-  esiPct?: number;  // default 1.75%
-  taxPct?: number;  // default 0% or bracket
+  pfPct?: number;   // employee share, default 12%
+  esiPct?: number;  // employee share, default 0.75%
+  taxPct?: number;  // default 0%
+  /** Work out PF on at most Rs 15,000 of wages. */
+  pfCeiling?: boolean;
+}
+
+export interface MonthDays { present: number; wfh: number; onDuty: number; leave: number; unpaidLeave: number; half: number; holiday: number; absent: number; unmarked: number }
+
+/** One status per date for the month. Approved leave fills days that nobody marked. */
+export function countDays(marks: Map<string, string>, leaves: { start_date: string; end_date: string; leave_type?: string }[], year: number, month: number): MonthDays {
+  const day = new Map(marks); const total = new Date(year, month, 0).getDate(); let sundays = 0;
+  for (let d = 1; d <= total; d++) {
+    const date = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`; const sunday = new Date(year, month - 1, d).getDay() === 0; if (sunday) sundays++;
+    if (day.has(date) || sunday) continue;
+    const l = leaves.find((x) => x.start_date.slice(0, 10) <= date && x.end_date.slice(0, 10) >= date);
+    if (l) day.set(date, /unpaid|loss of pay/i.test(l.leave_type || '') ? 'Unpaid Leave' : 'Leave');
+  }
+  const c = (s: string) => [...day.values()].filter((x) => x === s).length;
+  const r = { present: c('Present') + c('Work From Home') + c('On Duty'), wfh: c('Work From Home'), onDuty: c('On Duty'), leave: c('Leave'), unpaidLeave: c('Unpaid Leave'), half: c('Half Day'), holiday: c('Holiday'), absent: c('Absent') };
+  const expected = Math.min(WORKING_DAYS_PER_MONTH, total - Math.max(sundays, c('Week Off')));
+  return { ...r, unmarked: Math.max(0, expected - (r.present + r.leave + r.unpaidLeave + r.half + r.holiday + r.absent)) };
+}
+
+/** Salary for one month. Each day is counted once; pay is cut only for absence, unpaid leave, unmarked days and half of a half day. */
+export function computePay(salary: number, d: MonthDays, config: PayrollConfig = {}) {
+  const daily = salary / WORKING_DAYS_PER_MONTH; const unpaid = d.absent + d.unpaidLeave + d.unmarked;
+  const absentDeduction = Math.min(salary, Math.round(unpaid * daily)); const halfDeduction = Math.min(salary - absentDeduction, Math.round(d.half * daily / 2));
+  const earned = salary - absentDeduction - halfDeduction;
+  const pf = Math.round((config.pfCeiling ? Math.min(earned, PF_WAGE_CEILING) : earned) * (config.pfPct ?? 12) / 100);
+  const esi = salary > 0 && salary <= ESI_WAGE_LIMIT ? Math.ceil(Number((earned * (config.esiPct ?? 0.75) / 100).toFixed(4))) : 0;
+  const tax = Math.round(earned * (config.taxPct ?? 0) / 100);
+  const total = absentDeduction + halfDeduction + pf + esi + tax;
+  return { daily, unpaid, absentDeduction, halfDeduction, earned, pf, esi, tax, total, net: Math.max(0, salary - total) };
 }
 
 export async function computePayroll(
@@ -70,7 +102,7 @@ export async function computePayroll(
   // Fetch all active employees with salary
   const { data: employees, error: empErr } = await supabase
     .from('employees')
-    .select('id, name, role, department, salary')
+    .select('id, name, role, department, employee_pay(salary)')
     .eq('status', 'Active')
     .order('name');
   if (empErr) throw empErr;
@@ -86,59 +118,30 @@ export async function computePayroll(
 
   // Fetch attendance for this month
   const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
-  const endDate = new Date(year, month, 0).toISOString().split('T')[0]; // last day of month
+  const endDate = lastDayOfMonth(year, month);
 
   const { data: attendance, error: attErr } = await supabase
     .from('attendance')
-    .select('employee_id, status')
+    .select('employee_id, status, date')
     .gte('date', startDate)
     .lte('date', endDate);
   if (attErr) throw attErr;
 
-  // Group attendance by employee
-  const attMap = new Map<string, string[]>();
-  for (const rec of attendance || []) {
-    if (!attMap.has(rec.employee_id)) attMap.set(rec.employee_id, []);
-    attMap.get(rec.employee_id)!.push(rec.status);
-  }
+  const { data: leaves, error: leaveErr } = await supabase
+    .from('leave_requests')
+    .select('employee_id, leave_type, start_date, end_date')
+    .eq('status', 'Approved')
+    .lte('start_date', endDate)
+    .gte('end_date', startDate);
+  if (leaveErr) throw leaveErr;
 
-  const pfRate = (config?.pfPct !== undefined ? config.pfPct : 7) / 100; // PASI 7%
-  const esiRate = (config?.esiPct !== undefined ? config.esiPct : 1) / 100; // JSF 1%
-  const taxRate = config?.taxPct !== undefined ? config.taxPct / 100 : null;
+  const marks = new Map<string, Map<string, string>>();
+  for (const a of attendance || []) (marks.get(a.employee_id) || marks.set(a.employee_id, new Map()).get(a.employee_id)!).set(String(a.date).slice(0, 10), a.status);
 
-  return (employees || []).map(emp => {
-    const statuses = attMap.get(emp.id) || [];
-    const present = statuses.filter(s => PRESENT_STATUSES.includes(s)).length;
-    const wfh = statuses.filter(s => s === 'Work From Home').length;
-    const onDuty = statuses.filter(s => s === 'On Duty').length;
-    const leave = statuses.filter(s => LEAVE_STATUSES.includes(s)).length;
-    const halfDay = statuses.filter(s => HALF_DAY_STATUSES.includes(s)).length;
-
-    // Total working days
-    const totalDaysWorked = present + wfh + onDuty + leave + (halfDay * 0.5);
-    const absent = Math.max(0, WORKING_DAYS_PER_MONTH - totalDaysWorked);
-
-    const monthlySalary = emp.salary || 0;
-    const dailyRate = monthlySalary / WORKING_DAYS_PER_MONTH;
-    const absentDeduction = Math.round(absent * dailyRate);
-    const halfDayDeduction = Math.round(halfDay * (dailyRate / 2));
-
-    // Oman Statutory Deductions
-    // PASI: 7% of gross salary (mapped to pf_deduction column)
-    const pfDeduction = monthlySalary > 0 ? Math.round(monthlySalary * pfRate) : 0;
-    
-    // JSF: 1% of gross salary (mapped to esi_deduction column)
-    const esiDeduction = monthlySalary > 0 ? Math.round(monthlySalary * esiRate) : 0;
-
-    // Tax: Flat rate or bracket (0% standard in Oman, unless configured)
-    let taxDeduction = 0;
-    if (taxRate !== null) {
-      taxDeduction = Math.round(monthlySalary * taxRate);
-    }
-
-    const totalDeductions = absentDeduction + halfDayDeduction + pfDeduction + esiDeduction + taxDeduction;
-    const netSalary = Math.max(0, monthlySalary - totalDeductions);
-
+  return (employees || []).map((emp) => {
+    const monthlySalary = salaryOf(emp);
+    const d = countDays(marks.get(emp.id) || new Map(), (leaves || []).filter((l) => l.employee_id === emp.id), year, month);
+    const p = computePay(monthlySalary, d, config);
     return {
       employee_id: emp.id,
       name: emp.name,
@@ -146,20 +149,21 @@ export async function computePayroll(
       department: emp.department,
       salary: monthlySalary,
       working_days: WORKING_DAYS_PER_MONTH,
-      present_days: present,
-      absent_days: absent,
-      leave_days: leave,
-      half_days: halfDay,
-      wfh_days: wfh,
-      on_duty_days: onDuty,
-      daily_rate: dailyRate,
-      absent_deduction: absentDeduction,
-      half_day_deduction: halfDayDeduction,
-      pf_deduction: pfDeduction,
-      esi_deduction: esiDeduction,
-      tax_deduction: taxDeduction,
-      total_deductions: totalDeductions,
-      net_salary: netSalary,
+      present_days: d.present,
+      absent_days: p.unpaid,
+      leave_days: d.leave,
+      half_days: d.half,
+      wfh_days: d.wfh,
+      on_duty_days: d.onDuty,
+      daily_rate: p.daily,
+      absent_deduction: p.absentDeduction,
+      half_day_deduction: p.halfDeduction,
+      pf_deduction: p.pf,
+      esi_deduction: p.esi,
+      tax_deduction: p.tax,
+      total_deductions: p.total,
+      net_salary: p.net,
+      unmarked_days: d.unmarked,
       existing_run: runsMap.get(emp.id) || null,
     };
   });
@@ -212,7 +216,7 @@ export async function getPayrollHistory(employeeId: string): Promise<PayrollRun[
 export async function getAllPayrollRuns(month?: number, year?: number): Promise<PayrollRun[]> {
   let query = supabase
     .from('payroll_runs')
-    .select('*, employees(name, role, department, salary)')
+    .select('*, employees(name, role, department)')
     .order('period_year', { ascending: false })
     .order('period_month', { ascending: false })
     .order('generated_at', { ascending: false });

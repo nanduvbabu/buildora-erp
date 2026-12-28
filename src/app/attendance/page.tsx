@@ -1,526 +1,75 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import {
-  getDailyAttendance,
-  markAttendance,
-  bulkMarkAttendance,
-  getAuditLog,
-  STATUS_CONFIG,
-  ALL_STATUSES,
-  AttendanceRecord,
-  AttendanceStatus,
-  AuditLogEntry,
-} from '@/lib/services/attendanceService';
-import { useAuth } from '@/lib/context/AuthContext';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { ALL_STATUSES, bulkMarkAttendance, getAuditLog, getDailyAttendance, markAttendance, STATUS_CONFIG, WORKED, type AttendanceRecord, type AttendanceStatus, type AuditLogEntry } from '@/lib/services/attendanceService';
 import { exportToCSV } from '@/lib/utils/csvExport';
-import styles from './daily.module.css';
+import { friendlyError } from '@/lib/utils/errors';
+import { roleIn, seesPay } from '@/lib/utils/roles';
+import { askConfirm, notify, showError } from '@/lib/ui/dialogs';
+import { addDays, today } from '@/features/calc';
+import { useRows, type Row } from '@/features/data';
+import { DataTable, Drawer, Facts, Field, Kpis, Note, showDate, showTime, useMe } from '@/features/ui';
+import s from '@/features/features.module.css';
 
-const today = new Date().toISOString().split('T')[0];
+const Mark = ({ status }: { status?: string | null }) => { const c = STATUS_CONFIG[status as AttendanceStatus]; return <StatusBadge status={c?.label || 'Not marked'} variant={c?.tone || 'neutral'} />; };
 
-export default function DailyAttendancePage() {
-  const { user } = useAuth();
-  const markedByName = user?.employees?.name || user?.email || 'System';
-
-  const [date, setDate] = useState(today);
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [filtered, setFiltered] = useState<AttendanceRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState('All');
-  const [projectFilter, setProjectFilter] = useState('All');
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-
-  const handleExportCSV = () => {
-    const headers = [
-      'Employee Name',
-      'Designation',
-      'Department',
-      'Project',
-      'Date',
-      'Status',
-      'Check In',
-      'Check Out',
-      'Marked By',
-      'Notes / Reason',
-      'Remarks'
-    ];
-
-    const rows = filtered.map(r => [
-      r.employees?.name || '',
-      r.employees?.role || '',
-      r.employees?.department || '',
-      r.employees?.project || '',
-      r.date,
-      r.status || 'Not Marked',
-      r.check_in || '',
-      r.check_out || '',
-      r.marked_by || '',
-      r.notes || '',
-      r.remarks || ''
-    ]);
-
-    exportToCSV(`Attendance_${date}`, headers, rows);
-  };
-
-  // Mark modal state
-  const [markModal, setMarkModal] = useState<{ record: AttendanceRecord } | null>(null);
-  const [markStatus, setMarkStatus] = useState<AttendanceStatus>('Present');
-  const [markReason, setMarkReason] = useState('');
-  const [markRemarks, setMarkRemarks] = useState('');
-  const [markSaving, setMarkSaving] = useState(false);
-
-  // Audit log modal
-  const [auditModal, setAuditModal] = useState<{ record: AttendanceRecord; logs: AuditLogEntry[] } | null>(null);
-
-  // Bulk modal
-  const [bulkModal, setBulkModal] = useState(false);
-  const [bulkStatus, setBulkStatus] = useState<AttendanceStatus>('Present');
-  const [bulkSaving, setBulkSaving] = useState(false);
-
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await getDailyAttendance(date);
-      setRecords(data);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  }, [date]);
-
-  useEffect(() => { fetchData(); }, [fetchData]);
-
-  // Filter logic
-  useEffect(() => {
-    let result = records;
-    if (search) result = result.filter(r => r.employees?.name.toLowerCase().includes(search.toLowerCase()) || r.employees?.role.toLowerCase().includes(search.toLowerCase()));
-    if (deptFilter !== 'All') result = result.filter(r => r.employees?.department === deptFilter);
-    if (projectFilter !== 'All') result = result.filter(r => r.employees?.project === projectFilter);
-    setFiltered(result);
-  }, [records, search, deptFilter, projectFilter]);
-
-  const departments = ['All', ...Array.from(new Set(records.map(r => r.employees?.department).filter(Boolean) as string[]))];
-  const projects = ['All', ...Array.from(new Set(records.map(r => r.employees?.project).filter(Boolean) as string[]))];
-
-  const formatDate = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-
-  const openMarkModal = (record: AttendanceRecord) => {
-    setMarkModal({ record });
-    setMarkStatus(record.status ?? 'Present');
-    setMarkReason('');
-    setMarkRemarks('');
-  };
-
-  const handleMark = async () => {
-    if (!markModal) return;
-    setMarkSaving(true);
-    try {
-      await markAttendance(markModal.record.employee_id, date, markStatus, markReason, markRemarks, markModal.record, markedByName);
-      setMarkModal(null);
-      await fetchData();
-    } catch (e) {
-      console.error(e);
-      alert('Failed to save attendance.');
-    } finally {
-      setMarkSaving(false);
-    }
-  };
-
-  const openAuditLog = async (record: AttendanceRecord) => {
-    const logs = await getAuditLog(record.employee_id, date);
-    setAuditModal({ record, logs });
-  };
-
-  const handleBulkMark = async () => {
-    setBulkSaving(true);
-    try {
-      await bulkMarkAttendance(Array.from(selected), date, bulkStatus, markedByName);
-      setBulkModal(false);
-      setSelected(new Set());
-      await fetchData();
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setBulkSaving(false);
-    }
-  };
-
-  const handleAutoCloseDay = async () => {
-    const unmarked = records.filter(r => !r.status).map(r => r.employee_id);
-    if (unmarked.length === 0) {
-      alert('All employees are already marked for this date.');
-      return;
-    }
-    if (!window.confirm(`Auto-mark ${unmarked.length} unmarked employee(s) as Absent for ${formatDate(date)}?`)) {
-      return;
-    }
-    setLoading(true);
-    try {
-      await bulkMarkAttendance(unmarked, date, 'Absent', markedByName);
-      await fetchData();
-    } catch (e) {
-      console.error(e);
-      alert('Failed to auto-close day.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const toggleSelect = (id: string) => {
-    setSelected(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
-
-  const toggleAll = () => {
-    if (selected.size === filtered.length) setSelected(new Set());
-    else setSelected(new Set(filtered.map(r => r.employee_id)));
-  };
-
-  // Summary counts
-  const counts = ALL_STATUSES.reduce((acc, s) => {
-    acc[s] = records.filter(r => r.status === s).length;
-    return acc;
-  }, {} as Record<string, number>);
-  const notMarked = records.filter(r => !r.status).length;
-
+function MyAttendance({ id }: { id?: string }) {
+  const rows = useRows({ table: 'attendance', eq: { employee_id: id }, order: 'date', limit: 62, skip: !id }); const month = today().slice(0, 7); const now = rows.rows.filter((r) => r.date.startsWith(month)); const count = (x: string) => now.filter((r) => r.status === x).length;
   return (
-    <div className={styles.container}>
-      {/* Header */}
-      <header className={styles.header}>
-        <div>
-          <h1 className={styles.title}>Daily Attendance</h1>
-          <p className={styles.subtitle}>Admin panel — mark and manage daily employee presence</p>
-        </div>
-        <div className={styles.headerActions}>
-          <input
-            type="date"
-            value={date}
-            onChange={e => setDate(e.target.value)}
-            className={styles.dateInput}
-          />
-          <button
-            onClick={handleExportCSV}
-            style={{
-              background: '#059669',
-              border: '1px solid #10b981',
-              color: '#fff',
-              padding: '8px 14px',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            📥 Export CSV
-          </button>
-          {date <= today && (
-            <button
-              onClick={handleAutoCloseDay}
-              style={{
-                background: 'linear-gradient(135deg, #ef4444, #b91c1c)',
-                border: 'none',
-                color: '#fff',
-                padding: '8px 14px',
-                borderRadius: '8px',
-                cursor: 'pointer',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: '0 2px 8px rgba(239, 68, 68, 0.3)'
-              }}
-            >
-              🌙 Auto-close Day
-            </button>
-          )}
-        </div>
-      </header>
-
-
-      {/* Summary strip */}
-      <div className={styles.summaryStrip}>
-        <div className={styles.summaryItem}>
-          <span className={styles.summaryCount}>{records.length}</span>
-          <span className={styles.summaryLabel}>Total</span>
-        </div>
-        {(['Present', 'Absent', 'Half Day', 'Leave', 'On Duty'] as AttendanceStatus[]).map(s => (
-          <div key={s} className={styles.summaryItem} style={{ borderLeftColor: STATUS_CONFIG[s].color }}>
-            <span className={styles.summaryCount} style={{ color: STATUS_CONFIG[s].color }}>{counts[s] || 0}</span>
-            <span className={styles.summaryLabel}>{STATUS_CONFIG[s].dot} {s}</span>
-          </div>
-        ))}
-        <div className={styles.summaryItem} style={{ borderLeftColor: '#64748b' }}>
-          <span className={styles.summaryCount} style={{ color: '#94a3b8' }}>{notMarked}</span>
-          <span className={styles.summaryLabel}>⚪ Not Marked</span>
-        </div>
-      </div>
-
-      {/* Filters + Bulk */}
-      <div className={styles.toolbar}>
-        <input
-          type="text"
-          placeholder="🔍  Search employee or role..."
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          className={styles.searchInput}
-        />
-        <select value={deptFilter} onChange={e => setDeptFilter(e.target.value)} className={styles.selectInput}>
-          {departments.map(d => <option key={d}>{d}</option>)}
-        </select>
-        <select value={projectFilter} onChange={e => setProjectFilter(e.target.value)} className={styles.selectInput}>
-          {projects.map(p => <option key={p}>{p}</option>)}
-        </select>
-        {selected.size > 0 && (
-          <button className={styles.bulkBtn} onClick={() => setBulkModal(true)}>
-            ⚡ Bulk Mark ({selected.size})
-          </button>
-        )}
-      </div>
-
-      {/* Table */}
-      <div className={styles.tableCard}>
-        {loading ? (
-          <div className={styles.loadingState}>Loading attendance for {formatDate(date)}...</div>
-        ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>
-                  <input type="checkbox" checked={selected.size === filtered.length && filtered.length > 0} onChange={toggleAll} className={styles.checkbox} />
-                </th>
-                <th>Employee</th>
-                <th>Designation</th>
-                <th>Department</th>
-                <th>Project / Site</th>
-                <th>Status</th>
-                <th>Marked By</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map(record => {
-                const cfg = record.status ? STATUS_CONFIG[record.status] : null;
-                return (
-                  <tr key={record.employee_id} className={selected.has(record.employee_id) ? styles.selectedRow : ''}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={selected.has(record.employee_id)}
-                        onChange={() => toggleSelect(record.employee_id)}
-                        className={styles.checkbox}
-                      />
-                    </td>
-                    <td>
-                      <div className={styles.employeeName}>{record.employees?.name}</div>
-                    </td>
-                    <td className={styles.roleCell}>{record.employees?.role}</td>
-                    <td className={styles.deptCell}>{record.employees?.department || '—'}</td>
-                    <td className={styles.deptCell}>{record.employees?.project || '—'}</td>
-                    <td>
-                      {cfg ? (
-                        <span className={styles.statusBadge} style={{ color: cfg.color, background: cfg.bg }}>
-                          {cfg.dot} {cfg.label}
-                        </span>
-                      ) : (
-                        <span className={styles.notMarked}>⚪ Not Marked</span>
-                      )}
-                    </td>
-                    <td className={styles.markedBy}>{record.marked_by || '—'}</td>
-                    <td>
-                      <div className={styles.actionBtns}>
-                        <button
-                          className={styles.markBtn}
-                          onClick={() => openMarkModal(record)}
-                        >
-                          {record.status ? '✏️ Change' : '✔ Mark'}
-                        </button>
-                        <button
-                          className={styles.auditBtn}
-                          onClick={() => openAuditLog(record)}
-                          title="View audit trail"
-                        >
-                          📋
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {/* ===== Mark / Change Modal ===== */}
-      {markModal && (
-        <div className={styles.overlay} onClick={() => setMarkModal(null)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <div>
-                <h2 className={styles.modalTitle}>Mark Attendance</h2>
-                <p className={styles.modalSub}>
-                  <strong>{markModal.record.employees?.name}</strong> — {formatDate(date)}
-                </p>
-              </div>
-              <button className={styles.closeBtn} onClick={() => setMarkModal(null)}>✕</button>
-            </div>
-
-            <div className={styles.modalBody}>
-              {/* Status grid */}
-              <label className={styles.fieldLabel}>Status</label>
-              <div className={styles.statusGrid}>
-                {ALL_STATUSES.map(s => {
-                  const cfg = STATUS_CONFIG[s];
-                  return (
-                    <button
-                      key={s}
-                      className={`${styles.statusOption} ${markStatus === s ? styles.statusSelected : ''}`}
-                      style={markStatus === s ? { borderColor: cfg.color, background: cfg.bg, color: cfg.color } : {}}
-                      onClick={() => setMarkStatus(s)}
-                    >
-                      {cfg.dot} {cfg.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className={styles.fieldGroup}>
-                <label className={styles.fieldLabel}>Reason</label>
-                <input
-                  type="text"
-                  className={styles.fieldInput}
-                  placeholder="e.g. Employee reported late, medical leave..."
-                  value={markReason}
-                  onChange={e => setMarkReason(e.target.value)}
-                />
-              </div>
-
-              <div className={styles.fieldGroup}>
-                <label className={styles.fieldLabel}>Remarks (optional)</label>
-                <textarea
-                  className={styles.fieldTextarea}
-                  placeholder="Additional notes..."
-                  rows={3}
-                  value={markRemarks}
-                  onChange={e => setMarkRemarks(e.target.value)}
-                />
-              </div>
-
-              {markModal.record.status && (
-                <div className={styles.auditPreview}>
-                  <span className={styles.auditLabel}>Previous Status:</span>
-                  <span className={styles.auditValue}>
-                    {STATUS_CONFIG[markModal.record.status]?.dot} {markModal.record.status}
-                  </span>
-                  <span className={styles.auditArrow}>→</span>
-                  <span className={styles.auditValue} style={{ color: STATUS_CONFIG[markStatus].color }}>
-                    {STATUS_CONFIG[markStatus].dot} {markStatus}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className={styles.modalFooter}>
-              <button className={styles.cancelBtn} onClick={() => setMarkModal(null)}>Cancel</button>
-              <button className={styles.saveBtn} disabled={markSaving} onClick={handleMark}>
-                {markSaving ? 'Saving...' : '✔ Save Attendance'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ===== Audit Log Modal ===== */}
-      {auditModal && (
-        <div className={styles.overlay} onClick={() => setAuditModal(null)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <div>
-                <h2 className={styles.modalTitle}>Audit Trail</h2>
-                <p className={styles.modalSub}><strong>{auditModal.record.employees?.name}</strong> — {formatDate(date)}</p>
-              </div>
-              <button className={styles.closeBtn} onClick={() => setAuditModal(null)}>✕</button>
-            </div>
-            <div className={styles.modalBody}>
-              {auditModal.logs.length === 0 ? (
-                <p style={{ color: 'rgba(255,255,255,0.4)', textAlign: 'center', padding: '2rem' }}>No changes recorded yet.</p>
-              ) : (
-                <div className={styles.auditLog}>
-                  {auditModal.logs.map(log => (
-                    <div key={log.id} className={styles.auditEntry}>
-                      <div className={styles.auditEntryHeader}>
-                        <span className={styles.auditEntryTime}>
-                          {new Date(log.changed_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                        <span className={styles.auditEntryBy}>by {log.changed_by}</span>
-                      </div>
-                      <div className={styles.auditEntryChange}>
-                        {log.previous_status ? (
-                          <><span style={{ color: '#ef4444' }}>{log.previous_status}</span> → </>
-                        ) : <><span style={{ color: '#64748b' }}>Not Marked</span> → </>}
-                        <span style={{ color: STATUS_CONFIG[log.new_status as AttendanceStatus]?.color ?? '#f8fafc', fontWeight: 600 }}>
-                          {log.new_status}
-                        </span>
-                      </div>
-                      {log.reason && <div className={styles.auditEntryReason}>Reason: {log.reason}</div>}
-                      {log.remarks && <div className={styles.auditEntryReason}>Remarks: {log.remarks}</div>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ===== Bulk Mark Modal ===== */}
-      {bulkModal && (
-        <div className={styles.overlay} onClick={() => setBulkModal(false)}>
-          <div className={styles.modal} style={{ maxWidth: '480px' }} onClick={e => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <div>
-                <h2 className={styles.modalTitle}>Bulk Mark Attendance</h2>
-                <p className={styles.modalSub}>{selected.size} employees selected — {formatDate(date)}</p>
-              </div>
-              <button className={styles.closeBtn} onClick={() => setBulkModal(false)}>✕</button>
-            </div>
-            <div className={styles.modalBody}>
-              <label className={styles.fieldLabel}>Mark all as</label>
-              <div className={styles.statusGrid}>
-                {ALL_STATUSES.map(s => {
-                  const cfg = STATUS_CONFIG[s];
-                  return (
-                    <button
-                      key={s}
-                      className={`${styles.statusOption} ${bulkStatus === s ? styles.statusSelected : ''}`}
-                      style={bulkStatus === s ? { borderColor: cfg.color, background: cfg.bg, color: cfg.color } : {}}
-                      onClick={() => setBulkStatus(s)}
-                    >
-                      {cfg.dot} {cfg.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div className={styles.modalFooter}>
-              <button className={styles.cancelBtn} onClick={() => setBulkModal(false)}>Cancel</button>
-              <button className={styles.saveBtn} disabled={bulkSaving} onClick={handleBulkMark}>
-                {bulkSaving ? 'Saving...' : `⚡ Mark ${selected.size} Employees`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+    <div className={s.page}>
+      <PageHeader group="People" title="My attendance" help="Your last two months. Ask your site engineer or HR to correct a day." />
+      {!id && <Note tone="warn">Your login is not linked to an employee record. Ask an administrator to link it.</Note>}{rows.error && <Note tone="bad">{rows.error}</Note>}
+      {id && <><Kpis items={[{ label: 'Days worked this month', value: now.reduce((a, r) => a + (WORKED[r.status as AttendanceStatus] || 0), 0) }, { label: 'On leave', value: count('Leave') }, { label: 'Absent', value: count('Absent') }]} />
+        {rows.loading ? <p className={s.muted} role="status">Loading…</p> : <DataTable label="My attendance" rows={rows.rows} empty="No attendance has been marked for you yet." cols={[{ label: 'Date', cell: (r) => showDate(r.date) }, { label: 'Status', cell: (r) => <Mark status={r.status} />, text: (r) => STATUS_CONFIG[r.status as AttendanceStatus]?.label || 'Not marked' }, { label: 'In', cell: (r) => r.check_in || '–' }, { label: 'Out', cell: (r) => r.check_out || '–' }]} />}</>}
     </div>
   );
 }
 
+type Form = { status: AttendanceStatus; check_in: string; check_out: string; reason: string; remarks: string };
+
+function Register() {
+  const me = useMe(); const may = roleIn(me.role, 'HR_MANAGER', 'PROJECT_MANAGER', 'ENGINEER'); const by = me.user?.employees?.name || me.user?.email || 'Unknown';
+  const [date, setDate] = useState(today()); const [rows, setRows] = useState<AttendanceRecord[] | null>(null); const [error, setError] = useState('');
+  const [picked, setPicked] = useState<Set<string>>(new Set()); const [bulk, setBulk] = useState<AttendanceStatus>('Present'); const [open, setOpen] = useState<AttendanceRecord | null>(null); const [form, setForm] = useState<Form | null>(null); const [logs, setLogs] = useState<AuditLogEntry[]>([]); const [fault, setFault] = useState(''); const [busy, setBusy] = useState(false);
+  const leave = useRows({ table: 'leave_requests', select: 'id, employee_id, start_date, end_date', eq: { status: 'Approved' } }); const away = useMemo(() => new Set(leave.rows.filter((l) => l.start_date <= date && l.end_date >= date).map((l) => l.employee_id as string)), [leave.rows, date]);
+  const load = useCallback(async () => { try { setRows(await getDailyAttendance(date)); setError(''); } catch (e) { setRows([]); setError(friendlyError(e)); } }, [date]);
+  useEffect(() => { queueMicrotask(() => { setPicked(new Set()); void load(); }); }, [load]);
+  const all = rows || []; const locked = !may || date > today(); const count = (...x: AttendanceStatus[]) => all.filter((r) => r.status && x.includes(r.status)).length; const unmarked = all.filter((r) => !r.status);
+  const run = async (work: () => Promise<void>, done: string) => { if (busy) return; setBusy(true); try { await work(); notify(done); setPicked(new Set()); await load(); } catch (e) { showError(e, 'Attendance was not saved'); } finally { setBusy(false); } };
+  const markPicked = async () => {
+    const list = all.filter((r) => picked.has(r.employee_id)); const change = list.filter((r) => r.status && r.status !== bulk).length;
+    if (change && !(await askConfirm(`Change ${change} ${change === 1 ? 'mark' : 'marks'} already made?`, { action: 'Change', body: 'The old marks stay in the corrections log.' }))) return; await run(() => bulkMarkAttendance(list.map((r) => r.employee_id), date, bulk, by), `${list.length} marked ${STATUS_CONFIG[bulk].label.toLowerCase()}`);
+  };
+  const closeDay = async () => {
+    const off = unmarked.filter((r) => away.has(r.employee_id)).map((r) => r.employee_id), rest = unmarked.filter((r) => !away.has(r.employee_id)).map((r) => r.employee_id);
+    if (!(await askConfirm(`Close ${showDate(date)}?`, { action: 'Close the day', danger: true, body: `${rest.length} not marked will be marked absent${off.length ? `, and ${off.length} with approved leave will be marked on leave` : ''}. Absent days reduce pay.` }))) return; await run(async () => { await bulkMarkAttendance(off, date, 'Leave', by); await bulkMarkAttendance(rest, date, 'Absent', by); }, 'Day closed');
+  };
+  const show = async (r: AttendanceRecord) => { setOpen(r); setFault(''); setLogs([]); setForm({ status: r.status || (away.has(r.employee_id) ? 'Leave' : 'Present'), check_in: r.check_in || '', check_out: r.check_out || '', reason: '', remarks: r.remarks || '' }); try { setLogs(await getAuditLog(r.employee_id, date)); } catch (e) { setFault(friendlyError(e)); } };
+  const save = async () => {
+    if (!open || !form || busy) return; const bad = open.status && open.status !== form.status && !form.reason.trim() ? 'Write why this mark is being changed' : form.check_out && !form.check_in ? 'Enter the time in as well' : ''; setFault(bad); if (bad) return; setBusy(true);
+    try { await markAttendance(open.employee_id, date, form.status, form.reason.trim(), form.remarks.trim(), open, by, { check_in: form.check_in || null, check_out: form.check_out || null }); notify('Attendance saved'); setOpen(null); await load(); } catch (e) { setFault(friendlyError(e)); } finally { setBusy(false); }
+  };
+  const toggle = (id: string) => setPicked((p) => { const x = new Set(p); if (!x.delete(id)) x.add(id); return x; });
+  return (
+    <div className={s.page}>
+      <PageHeader group="People" title="Attendance" help="Mark who worked each day. Payroll uses these marks." actions={may && !locked && unmarked.length > 0 && <button type="button" className={s.btn} disabled={busy} onClick={() => void closeDay()}>Close the day</button>} />
+      {(error || leave.error) && <Note tone="bad">{error || leave.error}</Note>}
+      {rows && !error && <Kpis items={[{ label: 'At work', value: count('Present', 'On Duty', 'Work From Home', 'Half Day'), meta: `of ${all.length} people` }, { label: 'Absent', value: count('Absent') }, { label: 'On leave', value: count('Leave') }, { label: 'Not marked yet', value: unmarked.length }]} />}
+      <DataTable label="Attendance" loading={!rows} lead={<><button type="button" className={s.btn} onClick={() => setDate(addDays(date, -1))}>Previous day</button><input className={`${s.input} ${s.auto}`} type="date" aria-label="Date" max={today()} value={date} onChange={(e) => e.target.value && setDate(e.target.value)} /><button type="button" className={s.btn} disabled={date >= today()} onClick={() => setDate(addDays(date, 1))}>Next day</button></>}
+        tools={(shown) => <>{!locked && <><label className={s.check}><input type="checkbox" checked={shown.length > 0 && shown.every((r) => picked.has(r.employee_id))} onChange={(e) => setPicked(!e.target.checked ? new Set() : new Set(shown.map((r) => r.employee_id as string)))} /> Select all {shown.length}</label>{picked.size > 0 && <><span className={s.muted}>{picked.size} selected</span><select className={`${s.input} ${s.auto}`} aria-label="Mark selected as" value={bulk} onChange={(e) => setBulk(e.target.value as AttendanceStatus)}>{ALL_STATUSES.map((x) => <option key={x} value={x}>{STATUS_CONFIG[x].label}</option>)}</select><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void markPicked()}>{busy ? 'Saving…' : 'Mark selected'}</button></>}</>}<button type="button" className={s.btn} disabled={!shown.length} onClick={() => exportToCSV(`attendance-${date}`, ['Employee', 'Job title', 'Department', 'Site', 'Date', 'Status', 'In', 'Out', 'Marked by', 'Reason', 'Remarks'], shown.map((r) => [r.employees?.name || '', r.employees?.role || '', r.employees?.department || '', r.employees?.project || '', r.date, r.status || 'Not marked', r.check_in || '', r.check_out || '', r.marked_by || '', r.notes || '', r.remarks || '']))}>Export CSV</button></>} rows={all.map((r) => ({ ...r, id: r.employee_id, raw: r }))} onOpen={(r) => void show(r.raw)} empty="Add employees first." cols={[
+        { label: 'Employee', cell: (r) => r.employees?.name }, ...(locked ? [] : [{ label: 'Select', cell: (r: Row) => <input type="checkbox" aria-label={`Select ${r.employees?.name}`} checked={picked.has(r.employee_id)} onClick={(e) => e.stopPropagation()} onChange={() => toggle(r.employee_id)} /> }]),
+        { label: 'Job title', cell: (r) => r.employees?.role || '–' }, { label: 'Department', cell: (r) => r.employees?.department || '–' }, { label: 'Site', cell: (r) => r.employees?.project || '–' }, { label: 'Status', cell: (r) => <><Mark status={r.status} />{!r.status && away.has(r.employee_id) && <small className={s.muted}> leave approved</small>}</>, text: (r) => STATUS_CONFIG[r.status as AttendanceStatus]?.label || 'Not marked' }, { label: 'In', cell: (r) => r.check_in || '–' }, { label: 'Out', cell: (r) => r.check_out || '–' }, { label: 'Marked by', cell: (r) => r.marked_by || '–' }]} />
+      {open && form && <Drawer title={open.employees?.name || 'Attendance'} sub={showDate(date)} onClose={() => setOpen(null)} footer={!locked && <><button type="button" className={s.btn} onClick={() => setOpen(null)}>Cancel</button><button type="button" className={`${s.btn} ${s.main}`} disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button></>}>
+        {fault && <Note tone="bad">{fault}</Note>}
+        {locked ? <Facts items={[['Status', <Mark key="m" status={open.status} />], ['In', open.check_in], ['Out', open.check_out], ['Remarks', open.remarks]]} /> : <div className={s.form}>
+          <Field label="Status" wide><select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as AttendanceStatus })}>{ALL_STATUSES.map((x) => <option key={x} value={x}>{STATUS_CONFIG[x].label}</option>)}</select></Field>
+          <Field label="Time in"><input type="time" value={form.check_in} onChange={(e) => setForm({ ...form, check_in: e.target.value })} /></Field><Field label="Time out"><input type="time" value={form.check_out} onChange={(e) => setForm({ ...form, check_out: e.target.value })} /></Field>
+          {open.status && <Field label="Reason for the change" hint="Kept in the corrections log" wide><input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} /></Field>}<Field label="Remarks" wide><input value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} /></Field></div>}
+        <h3 className={s.h3}>History</h3>{logs.length ? <Facts items={logs.map((l) => [showTime(l.changed_at), `${STATUS_CONFIG[l.previous_status as AttendanceStatus]?.label || 'Not marked'} to ${STATUS_CONFIG[l.new_status as AttendanceStatus]?.label || l.new_status}, by ${l.changed_by}${l.reason ? `. ${l.reason}` : ''}`])} /> : <p className={s.muted}>No marks for this day yet.</p>}</Drawer>}
+    </div>
+  );
+}
+
+export default function AttendancePage() { const me = useMe(); return roleIn(me.role, 'HR_MANAGER', 'PROJECT_MANAGER', 'ENGINEER') || seesPay(me.role) ? <Register /> : <MyAttendance id={me.employeeId || undefined} />; }

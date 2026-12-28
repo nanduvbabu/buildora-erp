@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase/client';
+import { normRole } from '@/lib/utils/roles';
 
 export interface ThreeWayMatchResult {
   matched: boolean;
@@ -30,16 +31,11 @@ export function evaluateThreeWayMatch(
   };
 }
 
-const RATE_RESTRICTED_ROLES = new Set([
-  'Site Engineer',
-  'Storekeeper',
-  'Viewer',
-  'Field Staff',
-]);
+const FIELD_ROLES = new Set(['VIEWER', 'ENGINEER', 'STOREKEEPER', 'FIELD_STAFF', 'HR_MANAGER']);
 
 export function canViewRatesForRole(role?: string | null): boolean {
   if (!role) return false;
-  return !RATE_RESTRICTED_ROLES.has(role);
+  return !FIELD_ROLES.has(normRole(role));
 }
 
 export function maskRatesIfUnauthorized<T extends Record<string, unknown>>(
@@ -48,7 +44,7 @@ export function maskRatesIfUnauthorized<T extends Record<string, unknown>>(
 ): T {
   if (canViewRates) return row;
   const masked = { ...row };
-  for (const key of ['unit_rate', 'estimated_rate', 'gst_amount', 'total_amount', 'line_total', 'budget_amount', 'committed_amount', 'actual_amount']) {
+  for (const key of ['unit_rate', 'estimated_rate', 'gst_amount', 'total_amount', 'line_total', 'budget_amount', 'committed_amount', 'actual_amount', 'variance_amount', 'open_commitment', 'forecast_amount']) {
     if (key in masked) {
       (masked as Record<string, unknown>)[key] = null;
     }
